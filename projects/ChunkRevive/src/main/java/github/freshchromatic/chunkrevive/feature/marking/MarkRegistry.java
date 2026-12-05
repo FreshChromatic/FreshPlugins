@@ -544,11 +544,25 @@ public final class MarkRegistry {
     }
 
     public List<MarkedChunk> getMarkedChunksNear(String world, int cx, int cz, int radiusChunks) {
-        return getMarkedChunks()
-            .stream()
-            .filter(c -> c.world().equals(world) && Math.abs(c.cx() - cx) <= radiusChunks
-            && Math.abs(c.cz() - cz) <= radiusChunks)
-            .toList();
+        long side = 2L * radiusChunks + 1;
+        if (side * side >= markedChunks.size()) {
+            return markedChunks.values()
+                .stream()
+                .filter(c -> c.world().equals(world) && Math.abs(c.cx() - cx) <= radiusChunks
+                && Math.abs(c.cz() - cz) <= radiusChunks)
+                .toList();
+        }
+
+        List<MarkedChunk> nearby = new ArrayList<>();
+        for (int x = cx - radiusChunks; x <= cx + radiusChunks; x++) {
+            for (int z = cz - radiusChunks; z <= cz + radiusChunks; z++) {
+                MarkedChunk found = markedChunks.get(new MarkedChunk(world, x, z, PROBE_UUID, 0));
+                if (found != null) {
+                    nearby.add(found);
+                }
+            }
+        }
+        return List.copyOf(nearby);
     }
 
     /** Returns true if the mode was activated, false if it was deactivated (toggle). */
