@@ -17,11 +17,13 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -119,5 +121,46 @@ class ScanCommandsTest {
 
         verify(sender).sendMessage(messages.scan.confirmExpired.asComponent());
         verifyNoInteractions(scans);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void fullMarkWithoutLandProtectionNeedsASecondConfirmation() {
+        var plugin = mock(ChunkRevivePlugin.class);
+        var config = new PluginConfig();
+        when(plugin.getPluginConfig()).thenReturn(config);
+        var world = mock(World.class);
+        when(world.getName()).thenReturn("world");
+        UUID worldId = UUID.randomUUID();
+        when(world.getUID()).thenReturn(worldId);
+        var scans = mock(ChunkScanService.class);
+        when(scans.countRegionsAsync(world, null)).thenReturn(CompletableFuture.completedFuture(1));
+        when(scans.scan(world, null, null)).thenReturn(CompletableFuture.completedFuture(
+            new DiskChunkScanner.ScanResult(1, 2, 1, 1, 0, 0, 0, 0, false)));
+        var messages = new Messages();
+        var sender = mock(Commander.class);
+        when(sender.commanderId()).thenReturn("sender");
+        CommandContext<Commander> context = mock(CommandContext.class);
+        when(context.sender()).thenReturn(sender);
+        when(context.get("world")).thenReturn("world");
+        var commands = new ScanCommands(plugin, new WorldAccessPolicy(config), scans, (ignored, chunks) -> {
+        }, new ConfirmationManager(() -> true, List::of), mock(DeletionService.class), messages);
+        try (var bukkit = mockStatic(Bukkit.class); var scheduler = mockStatic(Scheduler.class)) {
+            bukkit.when(() -> Bukkit.getWorld("world")).thenReturn(world);
+            bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(world);
+            scheduler.when(Scheduler::isGlobalTickThread).thenReturn(true);
+            scheduler.when(() -> Scheduler.runTask(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(
+                Runnable.class))).thenAnswer(invocation -> {
+                    invocation.<Runnable>getArgument(1).run();
+                    return null;
+                });
+
+            commands.fullMark(context, false);
+            commands.fullMark(context, true);
+            verify(scans, never()).scan(world, null, null);
+
+            commands.fullMark(context, true);
+            verify(scans).scan(world, null, null);
+        }
     }
 }

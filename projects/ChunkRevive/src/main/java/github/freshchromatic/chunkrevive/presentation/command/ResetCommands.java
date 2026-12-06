@@ -273,6 +273,12 @@ public final class ResetCommands {
         }
         String key = "delete-marked:" + (requestedWorld == null ? "all" : requestedWorld);
         if (confirmed) {
+            String confirmCommand = "/cr delete marked" + (requestedWorld == null ? "" : " " + requestedWorld)
+                + " --confirm";
+            if (UnprotectedOperationNotice.warnedInstead(plugin, confirmationManager, messages, sender, key,
+                resetService::confirmationTimeoutSeconds, confirmCommand)) {
+                return;
+            }
             var selection = confirmationManager.consumePayload(sender.commanderId(), key, MarkedChunkSelection.class);
             if (selection.isEmpty()) {
                 CommandMessageRouter.send(plugin, sender, messages.scan.confirmExpired.asComponent());
@@ -563,6 +569,10 @@ public final class ResetCommands {
         };
         String scopeName = scopeLiteral(mode);
         String key = "regenallmark:" + scopeName;
+        if (confirmed && UnprotectedOperationNotice.warnedInstead(plugin, confirmationManager, messages, sender, key,
+            resetService::confirmationTimeoutSeconds, "/cr regen all " + scopeName + " --confirm")) {
+            return;
+        }
         var confirmedSelection = confirmed ? confirmationManager.consumePayload(sender.commanderId(), key,
             MarkedChunkSelection.class) : Optional.<MarkedChunkSelection>empty();
         var chunks = confirmedSelection.map(MarkedChunkSelection::chunks).orElseGet(
@@ -578,7 +588,8 @@ public final class ResetCommands {
             return;
         }
 
-        if (resetService.bulkRegenerationRequiresConfirmation(chunks.size())) {
+        if (resetService.bulkRegenerationRequiresConfirmation(chunks.size())
+            || confirmationManager.landProtectionIncomplete()) {
             if (!confirmed) {
                 int timeout = resetService.confirmationTimeoutSeconds();
                 confirmationManager.request(sender.commanderId(), key, timeout, new MarkedChunkSelection(chunks));
@@ -624,6 +635,10 @@ public final class ResetCommands {
         };
         String scopeName = scopeLiteral(mode);
         String key = "reset-all:" + scopeName;
+        if (confirmed && UnprotectedOperationNotice.warnedInstead(plugin, confirmationManager, messages, sender, key,
+            resetService::confirmationTimeoutSeconds, "/cr reset all " + scopeName + " --confirm")) {
+            return;
+        }
         var confirmedSelection = confirmed ? confirmationManager.consumePayload(sender.commanderId(), key,
             BulkResetSelection.class) : Optional.<BulkResetSelection>empty();
         var chunks = confirmedSelection.map(BulkResetSelection::targets).orElseGet(
@@ -640,7 +655,8 @@ public final class ResetCommands {
             return;
         }
 
-        boolean requiresConfirmation = resetService.bulkResetRequiresConfirmation(plan, chunks.size());
+        boolean requiresConfirmation = resetService.bulkResetRequiresConfirmation(plan, chunks.size())
+            || confirmationManager.landProtectionIncomplete();
         String confirmCommand = "/cr reset all " + scopeName + " --confirm";
         if (requiresConfirmation && !confirmed) {
             confirmationManager.request(sender.commanderId(), key, resetService.confirmationTimeoutSeconds(),

@@ -54,7 +54,7 @@ public final class ChunkReviveCommand {
     private final WorldAccessPolicy         worldAccessPolicy;
     private final DiskChunkScanner          scanner;
     private final DeletionService           deletionService;
-    private final ConfirmationManager       confirmationManager = new ConfirmationManager();
+    private final ConfirmationManager       confirmationManager;
     private final TuningCommands            tuningCommands;
     private final StatusCommands            statusCommands;
     private final StructureCommands         structureCommands;
@@ -99,7 +99,9 @@ public final class ChunkReviveCommand {
         this.worldAccessPolicy = worldAccessPolicy;
         this.scanner = scanner;
         this.deletionService = deletionService;
-        this.tuningCommands = new TuningCommands(plugin, markRegistry, scanner, confirmationManager, messages);
+        this.confirmationManager = new ConfirmationManager(() -> !markRegistry.getLandProtection().isEnabled(),
+            () -> markRegistry.getLandProtection().disabledProviders());
+        this.tuningCommands =new TuningCommands(plugin, markRegistry, scanner, confirmationManager, messages);
         this.statusCommands = new StatusCommands(plugin, markRegistry, structureRegistry, scanner, deletionService,
             messages);
         this.adminCommands = new AdminCommands(plugin, markRegistry, scanner, deletionService, messages,

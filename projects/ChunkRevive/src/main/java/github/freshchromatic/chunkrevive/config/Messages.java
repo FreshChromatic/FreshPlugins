@@ -122,6 +122,10 @@ public final class Messages implements Config {
         values.put("reset-no-deletable-world", "World %s contains no marked chunks that can be deleted.");
         values.put("reset-delete-marked-confirm",
             "You are about to schedule deletion of %1$s ChunkRevive-marked chunks. Enter \"%3$s\" within %2$s seconds to confirm.");
+        values.put("no-land-protection-confirm",
+            "WARNING: no land-protection plugin is active, so claimed or player-built areas will NOT be spared by this world-wide operation. Enter \"%2$s\" again within %1$s seconds only if you are sure.");
+        values.put("disabled-land-protection-confirm",
+            "WARNING: %3$s is installed but disabled in land-protection.providers, so its claims will NOT be spared by this world-wide operation. Enter \"%2$s\" again within %1$s seconds only if you are sure.");
         values.put("reset-structure-empty", "This structure no longer contains any marked chunks.");
         values.put("reset-structure-claim-blocked",
             "This structure range contains protected chunks; deleting the structure was refused.");

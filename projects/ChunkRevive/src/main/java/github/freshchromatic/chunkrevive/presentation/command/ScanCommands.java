@@ -88,6 +88,11 @@ public final class ScanCommands {
 
     private void fullMark(Commander sender, String worldName, boolean confirmed) {
         String confirmationKey = "fullmark:" + worldName.toLowerCase(Locale.ROOT);
+        if (confirmed && UnprotectedOperationNotice.warnedInstead(plugin, confirmationManager, messages, sender,
+            confirmationKey, () -> plugin.getPluginConfig().safety.confirmTimeoutSeconds, "/cr mark fullmark "
+                + worldName + " --confirm")) {
+            return;
+        }
         var confirmedSelection = confirmed ? confirmationManager.consumePayload(sender.commanderId(), confirmationKey,
             FullMarkSelection.class) : Optional.<FullMarkSelection>empty();
         if (confirmed && confirmedSelection.isEmpty()) {
@@ -341,6 +346,11 @@ public final class ScanCommands {
         String confirmationKey = "biome-fullmark:" + world.getUID() + ":" + String.join(",",
             targets.resolved().stream().sorted().toList());
         if (confirmed) {
+            if (UnprotectedOperationNotice.warnedInstead(plugin, confirmationManager, messages, sender,
+                confirmationKey, () -> plugin.getPluginConfig().safety.confirmTimeoutSeconds, "/cr mark biomefull "
+                    + worldName + " " + biomeIdsRaw + " --confirm")) {
+                return;
+            }
             var selection = confirmationManager.consumePayload(sender.commanderId(), confirmationKey,
                 BiomeFullMarkSelection.class);
             if (selection.isEmpty()) {

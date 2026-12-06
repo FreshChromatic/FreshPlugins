@@ -418,6 +418,8 @@ text:
     reset-no-deletable: 目前沒有可刪除的已標記區塊。
     reset-no-deletable-world: 世界 %s 沒有可刪除的已標記區塊。
     reset-delete-marked-confirm: 即將排程刪除 %s 個 ChunkRevive 已標記區塊（不是世界中的所有區塊）。請於 %s 秒內輸入「%s」確認。
+    no-land-protection-confirm: 警告：伺服器沒有啟用任何領地保護插件，這個影響整個世界的操作不會避開任何領地或玩家建築。若你確定要執行，請於 %1$s 秒內再次輸入「%2$s」。
+    disabled-land-protection-confirm: 警告：%3$s 已安裝，但在 land-protection.providers 中被停用，這個影響整個世界的操作不會避開它的領地。若你確定要執行，請於 %1$s 秒內再次輸入「%2$s」。
     reset-structure-empty: 此結構已沒有已標記區塊。
     reset-structure-claim-blocked: 此結構範圍內含有 領地保護區塊，拒絕刪除整個結構。
     reset-structure-confirm: 即將刪除已標記結構 %s 的 %s 個區塊。請於 %s 秒內輸入「/cr delete here struct

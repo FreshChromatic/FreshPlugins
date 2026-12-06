@@ -38,6 +38,15 @@ class CombinedProtectionIntegrationTest {
     }
 
     @Test
+    void exposesProvidersThatAreInstalledButDisabled() {
+        var config = new PluginConfig.LandProtection();
+
+        assertEquals(List.of(), new CombinedProtectionIntegration(List.of(), () -> config).disabledProviders());
+        assertEquals(List.of("Residence"), new CombinedProtectionIntegration(List.of(), () -> config,
+            List.of("Residence")).disabledProviders());
+    }
+
+    @Test
     void effectiveChunksPreserveBothCoordinatesAcrossNegativeRanges() {
         var config = new PluginConfig.LandProtection();
         var integration = new CombinedProtectionIntegration(List.of(), () -> config);

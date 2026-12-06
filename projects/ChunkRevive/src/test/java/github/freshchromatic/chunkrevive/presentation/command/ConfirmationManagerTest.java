@@ -4,6 +4,7 @@ import github.freshchromatic.chunkrevive.feature.marking.MarkedChunk;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -62,6 +63,49 @@ class ConfirmationManagerTest {
         assertTrue(confirmations.consumePayload("sender", "operation", Integer.class).isEmpty());
         assertEquals("preview", confirmations.consumePayload("sender", "operation", String.class).orElseThrow());
         assertTrue(confirmations.consumePayload("sender", "operation", String.class).isEmpty());
+    }
+
+    @Test
+    void missingLandProtectionWarnsOnceAndKeepsThePreview() {
+        var confirmations = new ConfirmationManager(() -> true, List::of);
+        confirmations.request("sender", "operation", 30, "preview");
+
+        assertTrue(confirmations.warnUnprotected("sender", "operation", 30));
+        assertEquals("preview", confirmations.peekPayload("sender", "operation", String.class).orElseThrow());
+        assertFalse(confirmations.warnUnprotected("sender", "operation", 30));
+        assertEquals("preview", confirmations.consumePayload("sender", "operation", String.class).orElseThrow());
+    }
+
+    @Test
+    void installedButDisabledLandPluginWarnsEvenWhenAnotherProviderIsActive() {
+        var confirmations = new ConfirmationManager(() -> false, () -> List.of("Residence"));
+        confirmations.request("sender", "operation", 30, "preview");
+
+        assertFalse(confirmations.landProtectionMissing());
+        assertTrue(confirmations.landProtectionIncomplete());
+        assertEquals(List.of("Residence"), confirmations.disabledLandProviders());
+        assertTrue(confirmations.warnUnprotected("sender", "operation", 30));
+        assertFalse(confirmations.warnUnprotected("sender", "operation", 30));
+    }
+
+    @Test
+    void activeLandProtectionNeverWarns() {
+        var confirmations = new ConfirmationManager(() -> false, List::of);
+        confirmations.request("sender", "operation", 30, "preview");
+
+        assertFalse(confirmations.warnUnprotected("sender", "operation", 30));
+    }
+
+    @Test
+    void warningIgnoresMissingMismatchedAndExpiredConfirmations() {
+        var confirmations = new ConfirmationManager(() -> true, List::of);
+        assertFalse(confirmations.warnUnprotected("sender", "operation", 30));
+
+        confirmations.request("sender", "operation", 30, "preview");
+        assertFalse(confirmations.warnUnprotected("sender", "another-operation", 30));
+
+        confirmations.request("sender", "operation", -1, "preview");
+        assertFalse(confirmations.warnUnprotected("sender", "operation", 30));
     }
 
     @Test

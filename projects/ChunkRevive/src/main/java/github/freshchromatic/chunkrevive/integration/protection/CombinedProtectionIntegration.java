@@ -17,11 +17,23 @@ public final class CombinedProtectionIntegration implements ProtectionIntegratio
 
     private final List<ProtectionIntegration>           integrations;
     private final Supplier<PluginConfig.LandProtection> config;
+    private final List<String>                          disabledProviders;
 
     public CombinedProtectionIntegration(List<ProtectionIntegration> integrations,
         Supplier<PluginConfig.LandProtection> config) {
+        this(integrations, config, List.of());
+    }
+
+    public CombinedProtectionIntegration(List<ProtectionIntegration> integrations,
+        Supplier<PluginConfig.LandProtection> config, List<String> disabledProviders) {
         this.integrations = List.copyOf(integrations);
         this.config = config;
+        this.disabledProviders = List.copyOf(disabledProviders);
+    }
+
+    @Override
+    public List<String> disabledProviders() {
+        return disabledProviders;
     }
 
     @Override

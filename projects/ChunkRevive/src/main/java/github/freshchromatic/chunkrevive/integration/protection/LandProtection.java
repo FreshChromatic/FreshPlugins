@@ -12,6 +12,11 @@ public interface LandProtection {
 
     boolean isEnabled();
 
+    /** Supported land plugins that are running on the server but switched off in the configuration. */
+    default List<String> disabledProviders() {
+        return List.of();
+    }
+
     boolean hasClaim(World world, int chunkX, int chunkZ);
 
     @Nullable
