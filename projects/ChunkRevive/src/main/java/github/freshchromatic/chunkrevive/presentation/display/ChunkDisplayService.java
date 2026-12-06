@@ -154,6 +154,22 @@ public final class ChunkDisplayService implements MarkDisplay {
         }
     }
 
+    /** Called after every mark of a world was deleted — removes that world's displays from its players. */
+    @Override
+    public void onWorldMarksCleared(String world) {
+        if (!isEnabled()) {
+            return;
+        }
+        for (Player player : List.copyOf(Bukkit.getOnlinePlayers())) {
+            UUID playerId = player.getUniqueId();
+            Scheduler.runTask(plugin, () -> {
+                if (player.getWorld().getName().equals(world)) {
+                    removeDisplaysForPlayer(playerId, player);
+                }
+            }, () -> removeDisplaysForPlayer(playerId, player), player);
+        }
+    }
+
     /** Called when the player crosses a chunk boundary — updates which markers are visible. */
     public void refreshVisibility(Player player) {
         if (!isEnabled()) {
@@ -333,11 +349,8 @@ public final class ChunkDisplayService implements MarkDisplay {
         int pcz = player.getLocation().getBlockZ() >> 4;
         String world = player.getWorld().getName();
 
-        return markRegistry.getMarkedChunks()
+        return markRegistry.getMarkedChunksNear(world, pcx, pcz, radius)
             .stream()
-            .filter(c -> c.world().equals(world))
-            .filter(c -> Math.abs(c.cx()
-            - pcx) <= radius && Math.abs(c.cz() - pcz) <= radius)
             .sorted(Comparator.comparingInt(c -> Math.abs(c.cx()
                 - pcx) + Math.abs(c.cz() - pcz)))
             .limit(max)

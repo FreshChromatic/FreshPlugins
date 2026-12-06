@@ -816,11 +816,8 @@ public final class DeletionService {
                             job.createdAt)));
                     } else {
                         AnvilRegionPos region = new AnvilRegionPos(job.x, job.z);
-                        List<MarkedChunk> marked = markRegistry.getMarkedChunks()
-                            .stream()
-                            .filter(c -> c.world().equals(job.world) && c.cx() >= region.minChunkX() && c.cx() <= region.maxChunkX()
-                            && c.cz() >= region.minChunkZ() && c.cz() <= region.maxChunkZ())
-                            .toList();
+                        List<MarkedChunk> marked = markRegistry.findInArea(job.world, region.minChunkX(),
+                            region.maxChunkX(), region.minChunkZ(), region.maxChunkZ());
                         markRegistry.unmarkAfterDeletion(marked);
                     }
                 }

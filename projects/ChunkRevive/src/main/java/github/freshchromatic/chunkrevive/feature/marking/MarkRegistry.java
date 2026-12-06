@@ -25,6 +25,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 public final class MarkRegistry {
 
@@ -47,7 +48,7 @@ public final class MarkRegistry {
     // a plain Set, forcing unmark()/isMarked()/onChunkRegenComplete() into O(n) full-set stream scans,
     // which became a multi-second Folia watchdog stall once thousands of chunks were marked (e.g. via
     // /cr fullmark) and a regen batch finished and needed to look each of its chunks up here.
-    private final Map<MarkedChunk, MarkedChunk>             markedChunks           = new ConcurrentHashMap<>();
+    private final MarkIndex                                 markedChunks;
     private final Map<UUID, FollowMode>                     followModes            = new ConcurrentHashMap<>();
     private final Map<MarkedChunk, CompletableFuture<Void>> pendingWritesByChunk   = new HashMap<>();
     private final Map<MarkedChunk, CompletableFuture<Void>> pendingRemovalsByChunk = new HashMap<>();
@@ -61,6 +62,7 @@ public final class MarkRegistry {
     public MarkRegistry(MarkStore repository, RegenerationService regenerationService, PluginConfig config,
         Messages messages, LandProtection landProtection) {
         this.repository = repository;
+        this.markedChunks = new MarkIndex(repository);
         this.regenerationService = regenerationService;
         this.landProtection = landProtection;
         this.config = config;
@@ -95,15 +97,6 @@ public final class MarkRegistry {
         this.markDisplay = markDisplay;
     }
 
-    public void loadFromDatabase() {
-        List<MarkedChunk> loaded = repository.loadAll();
-        synchronized (markedChunks) {
-            for (MarkedChunk chunk : loaded) {
-                markedChunks.put(chunk, chunk);
-            }
-        }
-    }
-
     public List<MarkedChunk> resolveMark(String world, int cx, int cz, UUID markedBy) {
         var w = Bukkit.getWorld(world);
 
@@ -134,6 +127,7 @@ public final class MarkRegistry {
     }
 
     public CompletableFuture<List<MarkedChunk>> markChunksPersisted(List<MarkedChunk> chunks) {
+        markedChunks.prefetch(chunks);
         List<MarkedChunk> added = new ArrayList<>();
         CompletableFuture<Void> pendingWrite = new CompletableFuture<>();
         CompletableFuture<Void> precedingWrites;
@@ -159,7 +153,7 @@ public final class MarkRegistry {
                 .toArray(CompletableFuture<?>[]::new));
             if (!waitForPendingRemoval) {
                 for (MarkedChunk chunk : chunks) {
-                    if (markedChunks.putIfAbsent(chunk, chunk) == null) {
+                    if (markedChunks.putIfAbsent(chunk) == null) {
                         added.add(chunk);
                     }
                 }
@@ -187,13 +181,12 @@ public final class MarkRegistry {
         CompletableFuture<List<MarkedChunk>> write = CompletableFuture.allOf(precedingWrites, CompletableFuture.allOf(
             groupWrites)).thenApplyAsync(ignored -> {
                 repository.markBatch(added);
+                markedChunks.commitAdded(added);
                 return List.copyOf(added);
             });
         return write.whenComplete((persisted, failure) -> {
             if (failure != null) {
-                synchronized (markedChunks) {
-                    added.forEach(chunk -> markedChunks.remove(chunk, chunk));
-                }
+                markedChunks.rollbackAdded(added);
             }
             finishWrite(added, pendingWrite, failure);
         });
@@ -207,8 +200,12 @@ public final class MarkRegistry {
         return markWrites.thenCompose(ignored -> {
             CompletableFuture<Void> groupWrites = structureRegistry == null ? CompletableFuture.completedFuture(null)
                 : structureRegistry.beginWorldReset(world);
-            return groupWrites.thenRunAsync(() -> repository.deleteAllForWorld(world))
-                .thenApply(deleted -> clearWorldMarks(world))
+            return groupWrites.thenApplyAsync(groupsReady -> {
+                long count = markedChunks.countForWorld(world);
+                repository.deleteAllForWorld(world);
+                return count;
+            })
+                .thenApply(deleted -> clearWorldMarks(world, deleted))
                 .whenComplete((result, failure) -> {
                     if (structureRegistry != null && !groupWrites.isCompletedExceptionally()) {
                         structureRegistry.finishWorldReset(world);
@@ -221,20 +218,16 @@ public final class MarkRegistry {
         });
     }
 
-    private ResetResult clearWorldMarks(String world) {
-        List<MarkedChunk> toRemove;
-        synchronized (markedChunks) {
-            toRemove = markedChunks.values().stream().filter(chunk -> chunk.world().equals(world)).toList();
-            toRemove.forEach(markedChunks::remove);
-        }
+    private ResetResult clearWorldMarks(String world, long markCount) {
+        markedChunks.clearWorld(world);
         if (markDisplay != null) {
-            toRemove.forEach(markDisplay::onChunkUnmarked);
+            markDisplay.onWorldMarksCleared(world);
         }
 
         int groupCount = structureRegistry != null ? structureRegistry.removeGroupsForWorld(world) : 0;
         int pendingRemoved = regenerationQueue.removePendingForWorld(world);
 
-        return new ResetResult(toRemove.size(), groupCount, pendingRemoved);
+        return new ResetResult((int) Math.min(markCount, Integer.MAX_VALUE), groupCount, pendingRemoved);
     }
 
     private CompletableFuture<Void> beginWorldReset(String world) {
@@ -309,6 +302,7 @@ public final class MarkRegistry {
 
     /** Must be called from a Bukkit-safe scheduler. */
     public CompletableFuture<Optional<MarkedChunk>> unmarkPersisted(String world, int cx, int cz) {
+        markedChunks.prefetch(List.of(new MarkedChunk(world, cx, cz, PROBE_UUID, 0)));
         MarkedChunk existing;
         CompletableFuture<Void> pendingWrite = new CompletableFuture<>();
         CompletableFuture<Void> precedingWrites;
@@ -334,9 +328,10 @@ public final class MarkRegistry {
                 if (!repository.unmark(world, cx, cz)) {
                     throw new IllegalStateException("Marked chunk was not found in storage");
                 }
+                markedChunks.commitRemoved(List.of(removed));
                 return Optional.of(removed);
             } catch (RuntimeException failure) {
-                markedChunks.putIfAbsent(removed, removed);
+                markedChunks.rollbackRemoved(List.of(removed));
                 throw failure;
             }
         }).whenComplete((removedChunk, failure) -> finishWrite(List.of(existing), pendingWrite, failure));
@@ -358,6 +353,7 @@ public final class MarkRegistry {
     }
 
     public CompletableFuture<List<MarkedChunk>> unmarkChunksPersisted(Collection<MarkedChunk> chunks) {
+        markedChunks.prefetch(chunks);
         List<MarkedChunk> existing;
         CompletableFuture<Void> pendingWrite = new CompletableFuture<>();
         CompletableFuture<Void> precedingWrites;
@@ -381,10 +377,8 @@ public final class MarkRegistry {
 
         return precedingWrites.thenRunAsync(() -> repository.unmarkBatch(existing))
             .thenApply(ignored -> {
-                List<MarkedChunk> removed;
-                synchronized (markedChunks) {
-                    removed = existing.stream().filter(chunk -> markedChunks.remove(chunk, chunk)).toList();
-                }
+                markedChunks.commitRemoved(existing);
+                List<MarkedChunk> removed = existing;
                 if (markDisplay != null) {
                     removed.forEach(markDisplay::onChunkUnmarked);
                 }
@@ -410,6 +404,7 @@ public final class MarkRegistry {
     }
 
     private void unmarkAfterDeletionNow(List<MarkedChunk> chunks) {
+        markedChunks.prefetch(chunks);
         List<MarkedChunk> existing;
         CompletableFuture<Void> pendingWrite = new CompletableFuture<>();
         CompletableFuture<Void> precedingWrites;
@@ -433,10 +428,8 @@ public final class MarkRegistry {
         try {
             precedingWrites.join();
             repository.unmarkBatch(existing);
-            List<MarkedChunk> removed;
-            synchronized (markedChunks) {
-                removed = existing.stream().filter(chunk -> markedChunks.remove(chunk, chunk)).toList();
-            }
+            markedChunks.commitRemoved(existing);
+            List<MarkedChunk> removed = existing;
             if (markDisplay != null) {
                 removed.forEach(markDisplay::onChunkUnmarked);
             }
@@ -450,11 +443,7 @@ public final class MarkRegistry {
 
     /** Removes marks and queued (not yet running) work covered by a newly-created Residence area. */
     public CompletableFuture<Integer> unmarkResidenceArea(String world, int minCx, int maxCx, int minCz, int maxCz) {
-        List<MarkedChunk> covered = getMarkedChunks()
-            .stream()
-            .filter(c -> c.world().equals(world) && c.cx() >= minCx
-            && c.cx() <= maxCx && c.cz() >= minCz && c.cz() <= maxCz)
-            .toList();
+        List<MarkedChunk> covered = findInArea(world, minCx, maxCx, minCz, maxCz);
         regenerationQueue.removePendingInRange(world, minCx, maxCx, minCz, maxCz);
         return unmarkChunksPersisted(covered).thenApply(List::size);
     }
@@ -540,29 +529,32 @@ public final class MarkRegistry {
     }
 
     public boolean isMarked(String world, int cx, int cz) {
-        return markedChunks.containsKey(new MarkedChunk(world, cx, cz, PROBE_UUID, 0));
+        return markedChunks.contains(world, cx, cz);
+    }
+
+    public Optional<MarkedChunk> find(String world, int cx, int cz) {
+        return Optional.ofNullable(markedChunks.get(world, cx, cz));
     }
 
     public List<MarkedChunk> getMarkedChunksNear(String world, int cx, int cz, int radiusChunks) {
-        long side = 2L * radiusChunks + 1;
-        if (side * side >= markedChunks.size()) {
-            return markedChunks.values()
-                .stream()
-                .filter(c -> c.world().equals(world) && Math.abs(c.cx() - cx) <= radiusChunks
-                && Math.abs(c.cz() - cz) <= radiusChunks)
-                .toList();
-        }
+        return findInArea(world, cx - radiusChunks, cx + radiusChunks, cz - radiusChunks, cz + radiusChunks);
+    }
 
-        List<MarkedChunk> nearby = new ArrayList<>();
-        for (int x = cx - radiusChunks; x <= cx + radiusChunks; x++) {
-            for (int z = cz - radiusChunks; z <= cz + radiusChunks; z++) {
-                MarkedChunk found = markedChunks.get(new MarkedChunk(world, x, z, PROBE_UUID, 0));
-                if (found != null) {
-                    nearby.add(found);
-                }
-            }
-        }
-        return List.copyOf(nearby);
+    public List<MarkedChunk> findInArea(String world, int minCx, int maxCx, int minCz, int maxCz) {
+        return markedChunks.findInArea(world, minCx, maxCx, minCz, maxCz);
+    }
+
+    public List<MarkedChunk> findByStructureGroup(UUID groupId) {
+        return markedChunks.findByStructureGroup(groupId);
+    }
+
+    public MarkCounts counts() {
+        return markedChunks.counts();
+    }
+
+    /** Lazily pages through the database; every call starts a fresh pass. */
+    public Stream<MarkedChunk> streamMarked() {
+        return markedChunks.stream();
     }
 
     /** Returns true if the mode was activated, false if it was deactivated (toggle). */
@@ -584,9 +576,7 @@ public final class MarkRegistry {
     }
 
     public Collection<MarkedChunk> getMarkedChunks() {
-        synchronized (markedChunks) {
-            return List.copyOf(markedChunks.values());
-        }
+        return markedChunks.stream().toList();
     }
 
     public RegenerationQueue getRegenerationQueue() {

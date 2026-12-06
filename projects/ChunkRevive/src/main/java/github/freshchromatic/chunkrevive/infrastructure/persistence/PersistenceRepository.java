@@ -1,5 +1,6 @@
 package github.freshchromatic.chunkrevive.infrastructure.persistence;
 
+import github.freshchromatic.chunkrevive.feature.marking.MarkCounts;
 import github.freshchromatic.chunkrevive.feature.marking.MarkedChunk;
 import github.freshchromatic.chunkrevive.feature.marking.MarkStore;
 import github.freshchromatic.chunkrevive.feature.structure.StructureGroup;
@@ -29,6 +30,8 @@ import java.util.concurrent.CompletableFuture;
  * transaction boundary cannot accidentally be split by callers.</p>
  */
 public final class PersistenceRepository implements MarkStore, StructureStore, DeletionJobStore, OperationStore {
+
+    private static final String STRUCTURE_GROUP_INDEX = "idx_marked_chunks_structure_group";
 
     private static final String CREATE_TABLE = """
         CREATE TABLE IF NOT EXISTS marked_chunks (
@@ -124,6 +127,12 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
         if (!columnExists("marked_chunks", "biome_regen")) {
             executeSchema(ADD_BIOME_REGEN_COLUMN);
         }
+        if (!indexExists("marked_chunks", STRUCTURE_GROUP_INDEX)) {
+            java.util.logging.Logger.getLogger("ChunkRevive")
+                .info("Building the marked chunk structure index; this can take a while on large databases.");
+            executeSchema("CREATE INDEX " + STRUCTURE_GROUP_INDEX + " ON marked_chunks(structure_group_id"
+                + (mysql ? "(36))" : ")"));
+        }
         executeSchema(CREATE_STRUCTURE_GROUPS_TABLE);
         executeSchema(CREATE_DELETION_JOBS_TABLE);
         executeSchema(CREATE_OPERATIONS_TABLE);
@@ -164,6 +173,19 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
         }
     }
 
+    private boolean indexExists(String tableName, String indexName) {
+        try (ResultSet rs = db.getConnection().getMetaData().getIndexInfo(null, null, tableName, false, false)) {
+            while (rs != null && rs.next()) {
+                if (indexName.equalsIgnoreCase(rs.getString("INDEX_NAME"))) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to inspect marked chunk indexes", e);
+        }
+    }
+
     private boolean columnExists(String tableName, String columnName) {
         try (ResultSet rs = db.getConnection().getMetaData().getColumns(null, null, tableName, columnName)) {
             return rs != null && rs.next();
@@ -188,8 +210,24 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
         markedChunks.unmarkBatch(chunks);
     }
 
-    public List<MarkedChunk> loadAll() {
-        return markedChunks.loadAll();
+    public List<MarkedChunk> findInArea(String world, int minCx, int maxCx, int minCz, int maxCz) {
+        return markedChunks.findInArea(world, minCx, maxCx, minCz, maxCz);
+    }
+
+    public List<MarkedChunk> findByStructureGroup(UUID groupId) {
+        return markedChunks.findByStructureGroup(groupId);
+    }
+
+    public List<MarkedChunk> page(MarkedChunk after, int limit) {
+        return markedChunks.page(after, limit);
+    }
+
+    public MarkCounts counts() {
+        return markedChunks.counts();
+    }
+
+    public long countForWorld(String world) {
+        return markedChunks.countForWorld(world);
     }
 
     /** Deletes marks and structure groups atomically; used by {@code /cr resetmark}. */

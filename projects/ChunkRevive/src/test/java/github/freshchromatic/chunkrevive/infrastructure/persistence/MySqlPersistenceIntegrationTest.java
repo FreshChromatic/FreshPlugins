@@ -78,7 +78,7 @@ class MySqlPersistenceIntegrationTest {
             var mark = new MarkedChunk("mysql-integration", -3, 7, UUID.randomUUID(), 100);
             assertTrue(repository.mark(mark));
             assertFalse(repository.mark(mark));
-            assertEquals(List.of(mark), repository.loadAll());
+            assertEquals(List.of(mark), repository.page(null, 1000));
             assertTrue(repository.unmark("mysql-integration", -3, 7));
             assertFalse(repository.unmark("mysql-integration", -3, 7));
 

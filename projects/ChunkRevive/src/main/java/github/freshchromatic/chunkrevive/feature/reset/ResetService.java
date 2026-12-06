@@ -89,13 +89,7 @@ public final class ResetService {
     }
 
     public Optional<UUID> structureGroupAt(String world, int cx, int cz) {
-        return markRegistry.getMarkedChunks()
-            .stream()
-            .filter(chunk -> chunk.world().equals(world) && chunk.cx() == cx
-            && chunk.cz() == cz)
-            .map(MarkedChunk::structureGroupId)
-            .filter(Objects::nonNull)
-            .findFirst();
+        return markRegistry.find(world, cx, cz).map(MarkedChunk::structureGroupId);
     }
 
     public Optional<StructureGroup> structureGroup(UUID groupId) {
@@ -103,10 +97,7 @@ public final class ResetService {
     }
 
     public List<MarkedChunk> markedChunksInStructure(UUID groupId) {
-        return markRegistry.getMarkedChunks()
-            .stream()
-            .filter(chunk -> groupId.equals(chunk.structureGroupId()))
-            .toList();
+        return markRegistry.findByStructureGroup(groupId);
     }
 
     private ChunkArea structureContextBounds(String world, int cx, int cz) {
@@ -121,8 +112,7 @@ public final class ResetService {
     }
 
     public List<MarkedChunk> markedDeletionTargets(String requestedWorld) {
-        return markRegistry.getMarkedChunks()
-            .stream()
+        return markRegistry.streamMarked()
             .filter(chunk -> isWorldAllowed(chunk.world()))
             .filter(chunk -> requestedWorld == null || chunk.world().equals(requestedWorld))
             .toList();
@@ -258,8 +248,7 @@ public final class ResetService {
     }
 
     public Map<String, Set<AnvilRegionPos>> completeMarkedRegions() {
-        Map<String, Map<AnvilRegionPos, Long>> counts = markRegistry.getMarkedChunks()
-            .stream()
+        Map<String, Map<AnvilRegionPos, Long>> counts = markRegistry.streamMarked()
             .filter(chunk -> isWorldAllowed(chunk.world()))
             .collect(Collectors.groupingBy(MarkedChunk::world,
                 Collectors.groupingBy(chunk -> AnvilRegionPos.fromChunk(chunk.cx(), chunk.cz()), Collectors.counting())));
@@ -278,8 +267,7 @@ public final class ResetService {
     }
 
     public List<MarkedChunk> regenerationTargets(RegenScope scope) {
-        return markRegistry.getMarkedChunks()
-            .stream()
+        return markRegistry.streamMarked()
             .filter(chunk -> matchesScope(chunk, scope))
             .filter(this::isStructureAvailable)
             .filter(chunk -> isWorldAllowed(chunk.world()))
@@ -303,15 +291,8 @@ public final class ResetService {
 
     private boolean hasCompleteMarkedRegion(ResetStrategyPlanner.RegionTarget target) {
         AnvilRegionPos region = target.region();
-        long count = markRegistry.getMarkedChunks()
-            .stream()
-            .filter(chunk -> chunk.world().equals(target.world())
-            && chunk.cx() >= region.minChunkX() && chunk.cx() <= region.maxChunkX() && chunk.cz() >= region.minChunkZ()
-            && chunk.cz() <= region.maxChunkZ())
-            .map(chunk -> (((long) chunk.cx()) << 32) ^ (chunk.cz()
-                & 0xffffffffL))
-            .distinct()
-            .count();
+        long count = markRegistry.findInArea(target.world(), region.minChunkX(), region.maxChunkX(),
+            region.minChunkZ(), region.maxChunkZ()).size();
         return count == (long) AnvilRegionPos.WIDTH * AnvilRegionPos.WIDTH;
     }
 

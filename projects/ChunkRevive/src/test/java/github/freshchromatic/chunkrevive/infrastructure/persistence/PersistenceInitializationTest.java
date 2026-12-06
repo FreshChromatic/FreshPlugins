@@ -66,7 +66,7 @@ class PersistenceInitializationTest {
         assertTrue(database.connect());
         try {
             var repository = new PersistenceRepository(database);
-            assertThrows(IllegalStateException.class, repository::loadAll);
+            assertThrows(IllegalStateException.class, () -> repository.page(null, 1000));
             assertThrows(IllegalStateException.class, repository::loadAllGroups);
             assertThrows(IllegalStateException.class, () -> repository.updateProtection(UUID.randomUUID(), 1, true));
             assertThrows(IllegalStateException.class, () -> repository.updateNextRefresh(UUID.randomUUID(), 1));
@@ -95,7 +95,7 @@ class PersistenceInitializationTest {
             var marks = List.of(new MarkedChunk("world", 1, 0, actor, 1), new MarkedChunk("world", 2, 0, actor, 1));
 
             assertThrows(IllegalStateException.class, () -> repository.markBatch(marks));
-            assertTrue(repository.loadAll().isEmpty());
+            assertTrue(repository.page(null, 1000).isEmpty());
         } finally {
             database.close();
         }
@@ -117,7 +117,7 @@ class PersistenceInitializationTest {
             }
 
             assertThrows(IllegalStateException.class, () -> repository.unmarkBatch(marks));
-            assertTrue(repository.loadAll().containsAll(marks));
+            assertTrue(repository.page(null, 1000).containsAll(marks));
         } finally {
             database.close();
         }
@@ -136,7 +136,7 @@ class PersistenceInitializationTest {
 
             assertThrows(IllegalStateException.class, () -> repository.unmarkBatch(List.of(existing, missing)));
 
-            assertEquals(List.of(existing), repository.loadAll());
+            assertEquals(List.of(existing), repository.page(null, 1000));
         } finally {
             database.close();
         }
@@ -154,7 +154,7 @@ class PersistenceInitializationTest {
 
             assertTrue(repository.mark(original));
             assertFalse(repository.mark(duplicate));
-            assertTrue(repository.loadAll().getFirst().markedBy().equals(original.markedBy()));
+            assertTrue(repository.page(null, 1000).getFirst().markedBy().equals(original.markedBy()));
         } finally {
             database.close();
         }
@@ -171,7 +171,7 @@ class PersistenceInitializationTest {
 
             assertTrue(repository.mark(new MarkedChunk("World", 1, 2, actor, 1)));
             assertTrue(repository.mark(new MarkedChunk("world", 1, 2, actor, 1)));
-            assertEquals(2, repository.loadAll().size());
+            assertEquals(2, repository.page(null, 1000).size());
         } finally {
             database.close();
         }

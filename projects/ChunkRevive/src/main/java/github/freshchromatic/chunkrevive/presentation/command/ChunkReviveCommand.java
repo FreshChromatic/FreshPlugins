@@ -3,7 +3,6 @@ package github.freshchromatic.chunkrevive.presentation.command;
 import github.freshchromatic.chunkrevive.bootstrap.ChunkRevivePlugin;
 
 import github.freshchromatic.chunkrevive.feature.marking.MarkService;
-import github.freshchromatic.chunkrevive.feature.status.MarkedChunkClaimCounter;
 import github.freshchromatic.chunkrevive.feature.scanning.ChunkScanService;
 import github.freshchromatic.chunkrevive.feature.reset.ResetService;
 import github.freshchromatic.chunkrevive.feature.structure.StructureService;
@@ -101,11 +100,8 @@ public final class ChunkReviveCommand {
         this.scanner = scanner;
         this.deletionService = deletionService;
         this.tuningCommands = new TuningCommands(plugin, markRegistry, scanner, confirmationManager, messages);
-        var claimCounter = new MarkedChunkClaimCounter(markRegistry.getLandProtection(),
-            task -> Bukkit.getGlobalRegionScheduler().runDelayed(plugin, scheduledTask -> task.run(), 1L),
-            Bukkit::getWorld);
         this.statusCommands = new StatusCommands(plugin, markRegistry, structureRegistry, scanner, deletionService,
-            claimCounter, messages);
+            messages);
         this.adminCommands = new AdminCommands(plugin, markRegistry, scanner, deletionService, messages,
             deletionCancellation);
         this.maintenanceCommands = new ResetCommands(plugin, deletionService, confirmationManager,

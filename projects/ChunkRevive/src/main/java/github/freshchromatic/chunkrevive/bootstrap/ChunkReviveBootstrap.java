@@ -112,7 +112,6 @@ final class ChunkReviveBootstrap {
         markRegistry.setStructureRegistry(structureRegistry);
         try {
             structureRegistry.loadFromDatabase();
-            markRegistry.loadFromDatabase();
         } catch (IllegalStateException failure) {
             Logging.logger().severe("Cannot load ChunkRevive data; disabling ChunkRevive.", failure);
             database.close();

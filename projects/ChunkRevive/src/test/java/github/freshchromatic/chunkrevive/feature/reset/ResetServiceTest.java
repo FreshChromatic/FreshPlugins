@@ -55,7 +55,7 @@ class ResetServiceTest {
         UUID groupId = UUID.randomUUID();
         var structureChunk = new MarkedChunk("world", 1, 2, UUID.randomUUID(), 0, groupId);
         var independentChunk = new MarkedChunk("world", 3, 4, UUID.randomUUID(), 0);
-        when(registry.getMarkedChunks()).thenReturn(List.of(structureChunk, independentChunk));
+        when(registry.findByStructureGroup(groupId)).thenReturn(List.of(structureChunk));
         var service = new ResetService(registry, null, null, null, null, Runnable::run);
 
         assertEquals(List.of(structureChunk), service.markedChunksInStructure(groupId));
@@ -69,7 +69,7 @@ class ResetServiceTest {
         var groupId = UUID.randomUUID();
         var target = new MarkedChunk("world", 3, -1, UUID.randomUUID(), 0, groupId);
         var group = new StructureGroup(groupId, "world", "village", 1, 5, -3, 2, 0, 0, 0, false);
-        when(registry.getMarkedChunks()).thenReturn(List.of(target));
+        when(registry.find("world", 3, -1)).thenReturn(Optional.of(target));
         when(registry.getRegenerationService()).thenReturn(regeneration);
         when(structures.getGroup(groupId)).thenReturn(Optional.of(group));
         when(regeneration.regenChunk(any(Audience.class), any(MarkedChunk.class), any(ChunkArea.class))).thenReturn(
@@ -90,7 +90,7 @@ class ResetServiceTest {
         var structures = mock(StructureRegistry.class);
         var regeneration = mock(RegenerationService.class);
         var target = new MarkedChunk("world", 3, -1, UUID.randomUUID(), 0);
-        when(registry.getMarkedChunks()).thenReturn(List.of(target));
+        when(registry.find("world", 3, -1)).thenReturn(Optional.of(target));
         when(registry.getRegenerationService()).thenReturn(regeneration);
         when(regeneration.regenChunk(any(Audience.class), any(MarkedChunk.class), isNull())).thenReturn(
             CompletableFuture.completedFuture(null));
@@ -132,7 +132,7 @@ class ResetServiceTest {
         var allowed = new MarkedChunk("world", 1, 0, player, 0, allowedId);
         var blocked = new MarkedChunk("world", 2, 0, player, 0, blockedId);
         var denied = new MarkedChunk("denied", 3, 0, player, 0);
-        when(marks.getMarkedChunks()).thenReturn(List.of(independent, allowed, blocked, denied));
+        when(marks.streamMarked()).thenAnswer(call -> List.of(independent, allowed, blocked, denied).stream());
         when(structures.getGroup(allowedId)).thenReturn(Optional.of(new StructureGroup(allowedId, "world", "village", 1,
             1, 0, 0, 0, 0, 0, false)));
         when(structures.getGroup(blockedId)).thenReturn(Optional.of(new StructureGroup(blockedId, "world", "village", 2,
@@ -159,7 +159,7 @@ class ResetServiceTest {
             }
         }
         chunks.add(new MarkedChunk("world", 0, 0, player, 0));
-        when(marks.getMarkedChunks()).thenReturn(chunks);
+        when(marks.streamMarked()).thenAnswer(call -> chunks.stream());
         var service = new ResetService(marks, mock(StructureRegistry.class), new WorldAccessPolicy(config), mock(
             DeletionService.class), () -> config, Runnable::run);
 

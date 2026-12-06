@@ -70,8 +70,7 @@ public final class MarkService {
     }
 
     public List<MarkedChunk> independentMarksNewestFirst() {
-        return markRegistry.getMarkedChunks()
-            .stream()
+        return markRegistry.streamMarked()
             .filter(chunk -> chunk.structureGroupId() == null)
             .sorted(Comparator.comparingLong(MarkedChunk::markedAt).reversed())
             .toList();

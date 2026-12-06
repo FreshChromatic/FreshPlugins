@@ -468,7 +468,6 @@ text:
     status-database: 資料庫類型 (Database Type)
     status-marked-chunks: 已標記區塊數量 (Marked Chunks)
     status-marked-structures: 已標記結構數量 (Marked Structures)
-    status-residence-blocked: 遭領地阻止再生區塊 (Protected Chunks)
     status-version: 伺服器版本 (Version)
     status-os: 作業系統
     status-gen-thread-value: '%s / %s (配置: %s)'

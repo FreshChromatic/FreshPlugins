@@ -7,7 +7,6 @@ import github.freshchromatic.chunkrevive.feature.marking.MarkRegistry;
 import github.freshchromatic.chunkrevive.feature.regeneration.NmsTerrainGenerator;
 import github.freshchromatic.chunkrevive.feature.reset.DeletionService;
 import github.freshchromatic.chunkrevive.feature.scanning.DiskChunkScanner;
-import github.freshchromatic.chunkrevive.feature.status.MarkedChunkClaimCounter;
 import github.freshchromatic.chunkrevive.feature.structure.StructureGroup;
 import github.freshchromatic.chunkrevive.feature.structure.StructureRegistry;
 import github.freshchromatic.chunkrevive.presentation.display.AdminTuiBuilder;
@@ -21,6 +20,7 @@ import org.incendo.cloud.context.CommandContext;
 import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /** Renders queue, deletion, scan and server runtime status commands. */
 public final class StatusCommands {
@@ -32,18 +32,16 @@ public final class StatusCommands {
     private final StructureRegistry       structureRegistry;
     private final DiskChunkScanner        scanner;
     private final DeletionService         deletionService;
-    private final MarkedChunkClaimCounter claimCounter;
     private Messages                      messages;
 
     public StatusCommands(ChunkRevivePlugin plugin, MarkRegistry markRegistry, StructureRegistry structureRegistry,
-        DiskChunkScanner scanner, DeletionService deletionService, MarkedChunkClaimCounter claimCounter,
+        DiskChunkScanner scanner, DeletionService deletionService,
         Messages messages) {
         this.plugin = plugin;
         this.markRegistry = markRegistry;
         this.structureRegistry = structureRegistry;
         this.scanner = scanner;
         this.deletionService = deletionService;
-        this.claimCounter = claimCounter;
         this.messages = messages;
     }
 
@@ -235,11 +233,6 @@ public final class StatusCommands {
 
         String dbType = plugin.getPluginConfig().database.type;
 
-        var markedChunks = markRegistry.getMarkedChunks();
-        int totalMarkedChunks = markedChunks.size();
-        long structureChunks = markedChunks.stream().filter(c -> c.structureGroupId() != null).count();
-        long independentChunks = totalMarkedChunks - structureChunks;
-
         var structures = structureRegistry != null ? structureRegistry.getAllGroups() : List.<StructureGroup>of();
         int totalStructures = structures.size();
         long blockedStructures = structures.stream().filter(StructureGroup::blocked).count();
@@ -249,22 +242,24 @@ public final class StatusCommands {
         var threadPool = NmsTerrainGenerator.getThreadPoolConfig();
         String confParallelism = threadPool.parallelism;
 
-        var metrics = new ServerMetrics(processors, maxMemory, totalMemory, usedMemory, jvmThreads, activeThreads,
-            activeGenThreads, resolvedParallelism, confParallelism, cpuLoadStr, uptimeStr, dbType, totalMarkedChunks,
-            independentChunks, structureChunks, totalStructures, blockedStructures);
-        claimCounter.count(markedChunks).whenComplete((residenceBlockedChunks, failure) -> {
+        int onlinePlayers = Bukkit.getOnlinePlayers().size();
+        String bukkitVersion = Bukkit.getVersion();
+
+        CompletableFuture.supplyAsync(markRegistry::counts).whenComplete((markCounts, failure) -> {
             if (failure != null) {
                 Logging.logger().severe("Could not gather ChunkRevive server status.", failure);
                 CommandMessageRouter.send(plugin, sender, Component.text(messages.text("status-unavailable")));
                 return;
             }
-            CommandMessageRouter.sendAll(plugin, sender, serverStatusLines(metrics, residenceBlockedChunks,
-                Bukkit.getOnlinePlayers().size(), Bukkit.getVersion()));
+            var metrics = new ServerMetrics(processors, maxMemory, totalMemory, usedMemory, jvmThreads, activeThreads,
+                activeGenThreads, resolvedParallelism, confParallelism, cpuLoadStr, uptimeStr, dbType,
+                markCounts.total(), markCounts.independent(), markCounts.structure(), totalStructures,
+                blockedStructures);
+            CommandMessageRouter.sendAll(plugin, sender, serverStatusLines(metrics, onlinePlayers, bukkitVersion));
         });
     }
 
-    private List<Component> serverStatusLines(ServerMetrics metrics, long residenceBlockedChunks, int onlinePlayers,
-        String bukkitVersion) {
+    private List<Component> serverStatusLines(ServerMetrics metrics, int onlinePlayers, String bukkitVersion) {
         var lines = new ArrayList<Component>();
         lines.add(AdminTuiBuilder.header(Component.text(messages.text("status-server-title"))));
         lines.add(AdminTuiBuilder.divider());
@@ -283,7 +278,6 @@ public final class StatusCommands {
             metrics.totalMarkedChunks(), metrics.independentChunks(), metrics.structureChunks()))));
         lines.add(statusLine("status-marked-structures", Component.text(messages.text("status-marked-structures-value",
             metrics.totalStructures(), metrics.blockedStructures()))));
-        lines.add(statusLine("status-residence-blocked", Component.text(residenceBlockedChunks)));
         lines.add(statusLine("status-version", Component.text(bukkitVersion)));
         lines.add(statusLine("status-os", Component.text(System.getProperty("os.name") + " (" + System.getProperty(
             "os.arch") + ")")));
@@ -299,7 +293,7 @@ public final class StatusCommands {
 
     private record ServerMetrics(int processors, long maxMemory, long totalMemory, long usedMemory, int jvmThreads,
         int activeThreads, int activeGenThreads, int resolvedParallelism, String confParallelism, String cpuLoad,
-        String uptime, String dbType, int totalMarkedChunks, long independentChunks, long structureChunks,
+        String uptime, String dbType, long totalMarkedChunks, long independentChunks, long structureChunks,
         int totalStructures, long blockedStructures) {}
 
 }

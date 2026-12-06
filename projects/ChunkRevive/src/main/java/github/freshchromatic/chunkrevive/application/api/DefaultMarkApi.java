@@ -51,12 +51,7 @@ final class DefaultMarkApi implements MarkApi {
 
     @Override
     public Optional<MarkedChunkSnapshot> find(ChunkKey key) {
-        return registry.getMarkedChunks()
-            .stream()
-            .filter(c -> c.world().equals(key.world()) && c.cx() == key.x()
-            && c.cz() == key.z())
-            .findFirst()
-            .map(this::snapshot);
+        return registry.find(key.world(), key.x(), key.z()).map(this::snapshot);
     }
 
     @Override

@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -34,6 +35,34 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class MarkRegistryPersistenceTest {
+
+    private static List<MarkedChunk> stored(MarkStore store, List<MarkedChunk> initial) {
+        var chunks = new java.util.concurrent.CopyOnWriteArrayList<>(initial);
+        doAnswer(call -> {
+            chunks.addAll(call.<java.util.Collection<MarkedChunk>>getArgument(0));
+            return null;
+        }).when(store).markBatch(any());
+        doAnswer(call -> {
+            chunks.removeAll(call.<java.util.Collection<MarkedChunk>>getArgument(0));
+            return null;
+        }).when(store).unmarkBatch(any());
+        doAnswer(call -> {
+            chunks.removeIf(c -> c.world().equals(call.getArgument(0)));
+            return null;
+        }).when(store).deleteAllForWorld(any());
+        when(store.findInArea(any(), anyInt(), anyInt(), anyInt(), anyInt())).thenAnswer(call -> chunks.stream()
+            .filter(c -> c.world().equals(call.getArgument(0)) && c.cx() >= call.<Integer>getArgument(1)
+            && c.cx() <= call.<Integer>getArgument(2) && c.cz() >= call.<Integer>getArgument(3)
+            && c.cz() <= call.<Integer>getArgument(4))
+            .toList());
+        when(store.findByStructureGroup(any())).thenAnswer(call -> chunks.stream()
+            .filter(c -> call.getArgument(0).equals(c.structureGroupId()))
+            .toList());
+        when(store.page(any(), anyInt())).thenAnswer(call -> call.getArgument(0) == null ? chunks : List.of());
+        when(store.counts()).thenReturn(new MarkCounts(chunks.size(), chunks.stream().filter(c -> c.structureGroupId() != null).count()));
+        when(store.countForWorld(any())).thenAnswer(call -> chunks.stream().filter(c -> c.world().equals(call.getArgument(0))).count());
+        return chunks;
+    }
 
     @Test
     void failedDurableBatchRemovesNewMarksFromMemory() {
@@ -52,9 +81,8 @@ class MarkRegistryPersistenceTest {
     void markedChunksReturnsAnImmutableSnapshot() {
         var store = mock(MarkStore.class);
         var existing = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(existing));
+        stored(store, List.of(existing));
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
         var snapshot = registry.getMarkedChunks();
         var added = new MarkedChunk("world", 2, 0, UUID.randomUUID(), 2);
 
@@ -101,10 +129,9 @@ class MarkRegistryPersistenceTest {
     void failedDurableRemovalRestoresMark() {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        stored(store, List.of(chunk));
         when(store.unmark("world", 1, 0)).thenThrow(new IllegalStateException("database failure"));
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
 
         assertThrows(CompletionException.class, () -> registry.unmarkPersisted("world", 1, 0).join());
         assertTrue(registry.isMarked("world", 1, 0));
@@ -114,7 +141,7 @@ class MarkRegistryPersistenceTest {
     void reMarkWaitsForAnEarlierSingleChunkRemoval() throws Exception {
         var store = mock(MarkStore.class);
         var initial = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(initial));
+        stored(store, List.of(initial));
         var persisted = new AtomicBoolean(true);
         var unmarkStarted = new CountDownLatch(1);
         var allowUnmark = new CountDownLatch(1);
@@ -137,7 +164,6 @@ class MarkRegistryPersistenceTest {
             .when(store)
             .markBatch(any());
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
 
         var remove = registry.unmarkPersisted("world", 1, 0);
         assertTrue(unmarkStarted.await(5, TimeUnit.SECONDS));
@@ -160,7 +186,7 @@ class MarkRegistryPersistenceTest {
     void reMarkWaitsForAnEarlierBatchRemoval() throws Exception {
         var store = mock(MarkStore.class);
         var initial = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(initial));
+        stored(store, List.of(initial));
         var persisted = new AtomicBoolean(true);
         var unmarkStarted = new CountDownLatch(1);
         var allowUnmark = new CountDownLatch(1);
@@ -183,7 +209,6 @@ class MarkRegistryPersistenceTest {
             .when(store)
             .markBatch(any());
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
 
         var remove = registry.unmarkChunksPersisted(List.of(initial));
         assertTrue(unmarkStarted.await(5, TimeUnit.SECONDS));
@@ -235,11 +260,10 @@ class MarkRegistryPersistenceTest {
     void failedRemovalAfterDeletionKeepsMarkAndDisplay() {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        stored(store, List.of(chunk));
         doThrow(new IllegalStateException("database failure")).when(store).unmarkBatch(any());
         var display = mock(MarkDisplay.class);
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
         registry.setMarkDisplay(display);
 
         assertThrows(IllegalStateException.class, () -> registry.unmarkAfterDeletion(List.of(chunk)));
@@ -251,10 +275,9 @@ class MarkRegistryPersistenceTest {
     void successfulRemovalAfterDeletionUpdatesMarkAndDisplay() {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        stored(store, List.of(chunk));
         var display = mock(MarkDisplay.class);
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
         registry.setMarkDisplay(display);
 
         registry.unmarkAfterDeletion(List.of(chunk));
@@ -268,11 +291,10 @@ class MarkRegistryPersistenceTest {
     void failedWorldResetKeepsMarkAndDisplay() {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        stored(store, List.of(chunk));
         doThrow(new IllegalStateException("database failure")).when(store).deleteAllForWorld("world");
         var display = mock(MarkDisplay.class);
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
         registry.setMarkDisplay(display);
 
         assertThrows(CompletionException.class, () -> registry.resetMarkForWorld("world").join());
@@ -284,14 +306,14 @@ class MarkRegistryPersistenceTest {
     void successfulWorldResetClearsMarksAfterStorage() {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        var state = stored(store, List.of(chunk));
         var display = mock(MarkDisplay.class);
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
         registry.setMarkDisplay(display);
         doAnswer(invocation -> {
             assertTrue(registry.isMarked("world", 1, 0));
             verifyNoInteractions(display);
+            state.clear();
             return null;
         })
             .when(store)
@@ -301,18 +323,17 @@ class MarkRegistryPersistenceTest {
 
         assertEquals(1, result.chunkCount());
         assertFalse(registry.isMarked("world", 1, 0));
-        verify(display).onChunkUnmarked(chunk);
+        verify(display).onWorldMarksCleared("world");
     }
 
     @Test
     void failedBatchRemovalKeepsMarksAndDisplay() {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        stored(store, List.of(chunk));
         doThrow(new IllegalStateException("database failure")).when(store).unmarkBatch(List.of(chunk));
         var display = mock(MarkDisplay.class);
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
         registry.setMarkDisplay(display);
 
         assertThrows(CompletionException.class, () -> registry.unmarkChunksPersisted(List.of(chunk)).join());
@@ -325,10 +346,9 @@ class MarkRegistryPersistenceTest {
     void successfulBatchRemovalUpdatesStateAndDisplayAfterStorage() {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        stored(store, List.of(chunk));
         var display = mock(MarkDisplay.class);
         var registry = new MarkRegistry(store, null, null, null, null);
-        registry.loadFromDatabase();
         registry.setMarkDisplay(display);
         doAnswer(invocation -> {
             assertTrue(registry.isMarked("world", 1, 0));
@@ -361,7 +381,7 @@ class MarkRegistryPersistenceTest {
             assertThrows(CompletionException.class, () -> registry.markChunksPersisted(List.of(chunk)).join());
 
             assertFalse(registry.isMarked("world", 1, 0));
-            assertTrue(repository.loadAll().isEmpty());
+            assertTrue(repository.page(null, 100).isEmpty());
         } finally {
             database.close();
         }
@@ -377,7 +397,6 @@ class MarkRegistryPersistenceTest {
             var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
             repository.mark(chunk);
             var registry = new MarkRegistry(repository, null, new PluginConfig(), null, null);
-            registry.loadFromDatabase();
             try (var statement = database.getConnection().createStatement()) {
                 statement.execute("CREATE TRIGGER reject_unmark BEFORE DELETE ON marked_chunks "
                     + "BEGIN SELECT RAISE(ABORT, 'rejected'); END");
@@ -386,7 +405,7 @@ class MarkRegistryPersistenceTest {
             assertThrows(CompletionException.class, () -> registry.unmarkPersisted("world", 1, 0).join());
 
             assertTrue(registry.isMarked("world", 1, 0));
-            assertEquals(List.of(chunk), repository.loadAll());
+            assertEquals(List.of(chunk), repository.page(null, 100));
         } finally {
             database.close();
         }
@@ -397,13 +416,12 @@ class MarkRegistryPersistenceTest {
         var store = mock(MarkStore.class);
         var groupId = UUID.randomUUID();
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1, groupId);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        stored(store, List.of(chunk));
         var structureRegistry = mock(StructureRegistry.class);
         var refreshWrite = new CompletableFuture<Void>();
         when(structureRegistry.scheduleNextRefresh(groupId)).thenReturn(refreshWrite);
         var registry = new MarkRegistry(store, null, new PluginConfig(), null, null);
         registry.setStructureRegistry(structureRegistry);
-        registry.loadFromDatabase();
 
         var completion = registry.onChunkRegenComplete("world", 1, 0, Runnable::run);
 
@@ -419,7 +437,7 @@ class MarkRegistryPersistenceTest {
         var secondGroup = UUID.randomUUID();
         var chunks = List.of(new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1, firstGroup), new MarkedChunk("world",
             2, 0, UUID.randomUUID(), 1, firstGroup), new MarkedChunk("world", 3, 0, UUID.randomUUID(), 1, secondGroup));
-        when(store.loadAll()).thenReturn(chunks);
+        stored(store, chunks);
         var structureRegistry = mock(StructureRegistry.class);
         var firstWrite = new CompletableFuture<Void>();
         var secondWrite = new CompletableFuture<Void>();
@@ -427,7 +445,6 @@ class MarkRegistryPersistenceTest {
         when(structureRegistry.scheduleNextRefresh(secondGroup)).thenReturn(secondWrite);
         var registry = new MarkRegistry(store, null, new PluginConfig(), null, null);
         registry.setStructureRegistry(structureRegistry);
-        registry.loadFromDatabase();
 
         var completion = registry.onChunksRegenComplete(chunks, Runnable::run);
 
@@ -453,6 +470,7 @@ class MarkRegistryPersistenceTest {
         })
             .when(store)
             .markBatch(List.of(chunk));
+        when(store.countForWorld("world")).thenReturn(1L);
         var registry = new MarkRegistry(store, null, null, null, null);
 
         var markWrite = registry.markChunksPersisted(List.of(chunk));
@@ -494,7 +512,7 @@ class MarkRegistryPersistenceTest {
     void regenerationCompletionWaitsForWorldResetBeforePersistingCompletion() throws Exception {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        var state = stored(store, List.of(chunk));
         var deletionStarted = new CountDownLatch(1);
         var releaseDeletion = new CountDownLatch(1);
         doAnswer(invocation -> {
@@ -502,6 +520,7 @@ class MarkRegistryPersistenceTest {
             if (!releaseDeletion.await(5, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("Timed out waiting to finish the world reset");
             }
+            state.clear();
             return null;
         })
             .when(store)
@@ -509,7 +528,6 @@ class MarkRegistryPersistenceTest {
         var config = new PluginConfig();
         config.regen.autoUnmarkAfterRegen = true;
         var registry = new MarkRegistry(store, null, config, null, null);
-        registry.loadFromDatabase();
 
         var reset = registry.resetMarkForWorld("world");
         assertTrue(deletionStarted.await(5, TimeUnit.SECONDS));
@@ -528,7 +546,7 @@ class MarkRegistryPersistenceTest {
     void regenerationCompletionRetriesWhenWorldResetFails() throws Exception {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        stored(store, List.of(chunk));
         var deletionStarted = new CountDownLatch(1);
         var releaseDeletion = new CountDownLatch(1);
         doAnswer(invocation -> {
@@ -543,7 +561,6 @@ class MarkRegistryPersistenceTest {
         var config = new PluginConfig();
         config.regen.autoUnmarkAfterRegen = true;
         var registry = new MarkRegistry(store, null, config, null, null);
-        registry.loadFromDatabase();
 
         var reset = registry.resetMarkForWorld("world");
         assertTrue(deletionStarted.await(5, TimeUnit.SECONDS));
@@ -562,7 +579,7 @@ class MarkRegistryPersistenceTest {
     void deletionCompletionWaitsForWorldResetBeforePersistingMarkRemoval() throws Exception {
         var store = mock(MarkStore.class);
         var chunk = new MarkedChunk("world", 1, 0, UUID.randomUUID(), 1);
-        when(store.loadAll()).thenReturn(List.of(chunk));
+        var state = stored(store, List.of(chunk));
         var deletionStarted = new CountDownLatch(1);
         var releaseDeletion = new CountDownLatch(1);
         doAnswer(invocation -> {
@@ -570,12 +587,12 @@ class MarkRegistryPersistenceTest {
             if (!releaseDeletion.await(5, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("Timed out waiting to finish the world reset");
             }
+            state.clear();
             return null;
         })
             .when(store)
             .deleteAllForWorld("world");
         var registry = new MarkRegistry(store, null, new PluginConfig(), null, null);
-        registry.loadFromDatabase();
 
         var reset = registry.resetMarkForWorld("world");
         assertTrue(deletionStarted.await(5, TimeUnit.SECONDS));

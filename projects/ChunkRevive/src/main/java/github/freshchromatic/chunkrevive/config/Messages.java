@@ -169,7 +169,6 @@ public final class Messages implements Config {
         values.put("status-memory", "Memory Usage");
         values.put("status-players", "Online Players");
         values.put("status-marked-chunks", "Marked Chunks");
-        values.put("status-residence-blocked", "Protection-Blocked Regeneration Chunks");
         values.put("status-gen-thread-value", "%s / %s (configured: %s)");
         values.put("status-marked-chunks-value", "%s (individual: %s, structure: %s)");
         values.put("status-concurrency", "Current Concurrency");

@@ -6,4 +6,6 @@ public interface MarkDisplay {
     void onChunkMarked(MarkedChunk chunk);
 
     void onChunkUnmarked(MarkedChunk chunk);
+
+    void onWorldMarksCleared(String world);
 }

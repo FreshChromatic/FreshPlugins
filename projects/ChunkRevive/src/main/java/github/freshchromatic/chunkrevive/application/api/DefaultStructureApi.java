@@ -14,6 +14,7 @@ import github.freshchromatic.chunkrevive.api.structure.StructurePage;
 import github.freshchromatic.chunkrevive.api.structure.StructureQuery;
 import github.freshchromatic.chunkrevive.api.structure.StructureSnapshot;
 import github.freshchromatic.chunkrevive.feature.marking.MarkRegistry;
+import github.freshchromatic.chunkrevive.feature.marking.MarkedChunk;
 import github.freshchromatic.chunkrevive.feature.structure.StructureGroup;
 import github.freshchromatic.chunkrevive.feature.structure.StructureService;
 import org.bukkit.Bukkit;
@@ -53,14 +54,11 @@ final class DefaultStructureApi implements StructureApi {
 
     @Override
     public List<StructureSnapshot> findAt(ChunkKey chunk) {
-        return marks.getMarkedChunks()
-            .stream()
-            .filter(mark -> mark.world().equals(chunk.world())
-            && mark.cx() == chunk.x() && mark.cz() == chunk.z() && mark.structureGroupId() != null)
-            .map(mark -> structures.get(mark.structureGroupId()))
-            .flatMap(Optional::stream)
-            .distinct()
+        return marks.find(chunk.world(), chunk.x(), chunk.z())
+            .map(MarkedChunk::structureGroupId)
+            .flatMap(structures::get)
             .map(this::snapshot)
+            .stream()
             .toList();
     }
 
@@ -96,9 +94,8 @@ final class DefaultStructureApi implements StructureApi {
     @Override
     public CompletionStage<OperationHandle> regenerate(UUID id, RequestContext context) {
         return global(() -> {
-            List<ChunkKey> targets = marks.getMarkedChunks()
+            List<ChunkKey> targets = marks.findByStructureGroup(id)
                 .stream()
-                .filter(mark -> id.equals(mark.structureGroupId()))
                 .map(mark -> new ChunkKey(mark.world(), mark.cx(), mark.cz()))
                 .toList();
             return operations.preview(consumer, MaintenanceRequest.regenerate(new ExplicitChunks(targets)), context);

@@ -101,8 +101,28 @@ class ProtectedMarkExecutorTest {
             }
 
             @Override
-            public List<MarkedChunk> loadAll() {
+            public List<MarkedChunk> findInArea(String world, int minCx, int maxCx, int minCz, int maxCz) {
                 return List.of();
+            }
+
+            @Override
+            public List<MarkedChunk> findByStructureGroup(java.util.UUID groupId) {
+                return List.of();
+            }
+
+            @Override
+            public List<MarkedChunk> page(MarkedChunk after, int limit) {
+                return List.of();
+            }
+
+            @Override
+            public MarkCounts counts() {
+                return new MarkCounts(0, 0);
+            }
+
+            @Override
+            public long countForWorld(String world) {
+                return 0;
             }
 
             @Override
