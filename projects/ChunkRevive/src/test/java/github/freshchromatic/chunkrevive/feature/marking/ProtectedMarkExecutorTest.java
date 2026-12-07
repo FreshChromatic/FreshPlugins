@@ -121,6 +121,16 @@ class ProtectedMarkExecutorTest {
             }
 
             @Override
+            public List<MarkRegionCount> regionCounts() {
+                return List.of();
+            }
+
+            @Override
+            public List<MarkRegionCount> structureRegionCounts() {
+                return List.of();
+            }
+
+            @Override
             public long countForWorld(String world) {
                 return 0;
             }

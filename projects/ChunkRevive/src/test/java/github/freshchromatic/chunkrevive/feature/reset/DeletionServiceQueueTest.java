@@ -183,6 +183,7 @@ class DeletionServiceQueueTest {
         when(plugin.isEnabled()).thenReturn(true);
         var requester = mock(PlayerCommander.class);
         var player = mock(Player.class);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         when(requester.player()).thenReturn(player);
         var worker = new AtomicReference<Runnable>();
         var service = new DeletionService(plugin, mock(MarkRegistry.class), mock(DeletionJobStore.class),
@@ -274,6 +275,7 @@ class DeletionServiceQueueTest {
         var ticker = new AtomicReference<Runnable>();
         var config = new PluginConfig();
         config.deletion.regionBatchesPerCycle = 1;
+        config.deletion.coldCheckLookaheadCycles = 0;
         var service = new DeletionService(plugin, marks, store, config, new Messages(), protection, storage,
             Runnable::run);
 
@@ -518,6 +520,7 @@ class DeletionServiceQueueTest {
         when(world.getUID()).thenReturn(UUID.randomUUID());
         var config = new PluginConfig();
         config.deletion.regionBatchesPerCycle = 1;
+        config.deletion.coldCheckLookaheadCycles = 0;
         var service = new DeletionService(plugin, mock(MarkRegistry.class), store, config, new Messages(), mock(
             ProtectionChecks.class), storage, Runnable::run);
         var globalScheduler = immediateGlobalScheduler(plugin);
@@ -562,6 +565,7 @@ class DeletionServiceQueueTest {
             .execute(any(), any());
         var config = new PluginConfig();
         config.deletion.regionBatchesPerCycle = 1;
+        config.deletion.coldCheckLookaheadCycles = 0;
         var service = new DeletionService(plugin, marks, store, config, new Messages(), protection, storage,
             Runnable::run);
         try (var bukkit = mockStatic(Bukkit.class); var logging = mockStatic(Logging.class)) {
@@ -593,6 +597,7 @@ class DeletionServiceQueueTest {
         var world = mock(World.class);
         when(world.getUID()).thenReturn(UUID.randomUUID());
         var player = mock(Player.class);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         var marks = mock(MarkRegistry.class);
         when(marks.getLandProtection()).thenReturn(mock(LandProtection.class));
         var retiredSnapshot = new CompletableFuture<Object>();
@@ -600,6 +605,7 @@ class DeletionServiceQueueTest {
         var messages = new Messages();
         var config = new PluginConfig();
         config.deletion.regionBatchesPerCycle = 1;
+        config.deletion.coldCheckLookaheadCycles = 0;
         var service = new DeletionService(plugin, marks, store, config, messages, mock(ProtectionChecks.class), storage,
             Runnable::run);
         var ticker = new AtomicReference<Runnable>();
@@ -648,6 +654,7 @@ class DeletionServiceQueueTest {
             Map.of(), Map.of())));
         var config = new PluginConfig();
         config.deletion.regionBatchesPerCycle = 1;
+        config.deletion.coldCheckLookaheadCycles = 0;
         var coordinator = new ChunkMutationCoordinator();
         var generation = new CompletableFuture<Void>();
         var regeneration = coordinator.run(List.of(new ChunkKey("world", 0, 0)), () -> generation);
@@ -712,6 +719,7 @@ class DeletionServiceQueueTest {
         var ticker = new AtomicReference<Runnable>();
         var config = new PluginConfig();
         config.deletion.regionBatchesPerCycle = 1;
+        config.deletion.coldCheckLookaheadCycles = 0;
         var service = new DeletionService(plugin, marks, store, config, new Messages(), protection, storage,
             new ChunkMutationCoordinator(), worker::set);
         serviceReference.set(service);
@@ -776,6 +784,7 @@ class DeletionServiceQueueTest {
             .execute(any(), any());
         var config = new PluginConfig();
         config.deletion.regionBatchesPerCycle = 1;
+        config.deletion.coldCheckLookaheadCycles = 0;
         config.deletion.autoUnmarkAfterDelete = true;
         var service = new DeletionService(plugin, marks, store, config, new Messages(), protection, storage,
             Runnable::run);
@@ -851,10 +860,12 @@ class DeletionServiceQueueTest {
         when(marks.getLandProtection()).thenReturn(mock(LandProtection.class));
         var world = mock(World.class);
         var player = mock(org.bukkit.entity.Player.class);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         var snapshot = new CompletableFuture<>();
         snapshot.completeExceptionally(new AssertionError("fatal scheduler error"));
         var config = new PluginConfig();
         config.deletion.regionBatchesPerCycle = 1;
+        config.deletion.coldCheckLookaheadCycles = 0;
         var service = new DeletionService(plugin, marks, store, config, new Messages(), mock(ProtectionChecks.class),
             storage, Runnable::run);
         var globalScheduler = immediateGlobalScheduler(plugin);

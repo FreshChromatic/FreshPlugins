@@ -13,5 +13,7 @@ public interface NmsPlatform {
 
     ChunkStorageGateway chunkStorage();
 
+    PlayerSuspensionGateway playerSuspension();
+
     WorldScanGateway worldScan();
 }

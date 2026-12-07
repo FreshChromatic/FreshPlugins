@@ -8,6 +8,7 @@ import github.freshchromatic.chunkrevive.nms.BiomeMatchMode;
 import github.freshchromatic.chunkrevive.nms.ChunkCoordinate;
 import github.freshchromatic.chunkrevive.nms.ChunkStage;
 import github.freshchromatic.chunkrevive.nms.WorldScanGateway;
+import github.freshchromatic.freshlib.util.Logging;
 import org.bukkit.World;
 
 import java.util.ArrayList;
@@ -35,20 +36,38 @@ public final class ChunkScanService {
     private final WorldScanGateway                                                        worldScan;
     private final Supplier<PluginConfig>                                                  config;
     private final ProtectedMarkExecutor                                                   protectedMarks;
+    private final ScanSkipStore                                                           skipStore;
     private final ConcurrentHashMap<BiomeDetectionKey, CompletableFuture<BiomeDetection>> biomeDetections = new ConcurrentHashMap<>();
 
     public ChunkScanService(MarkRegistry markRegistry, DiskChunkScanner scanner, WorldScanGateway worldScan,
-        Supplier<PluginConfig> config, ProtectedMarkExecutor protectedMarks) {
+        Supplier<PluginConfig> config, ProtectedMarkExecutor protectedMarks, ScanSkipStore skipStore) {
         this.markRegistry = markRegistry;
         this.scanner = scanner;
         this.worldScan = worldScan;
         this.config = config;
         this.protectedMarks = protectedMarks;
+        this.skipStore = skipStore;
     }
 
     public CompletableFuture<DiskChunkScanner.ScanResult> scan(World world, DiskChunkScanner.ScanArea area,
         DiskChunkScanner.BiomeFilter biomeFilter) {
-        return scanner.scan(world, area, biomeFilter, null);
+        var scan = scanner.scan(world, area, biomeFilter, null);
+        scan.thenAccept(result -> recordClaimedSkips(world, result)).exceptionally(failure -> {
+            Logging.logger().severe("Could not record claimed chunks skipped by the scan of " + world.getName(),
+                failure);
+            return null;
+        });
+        return scan;
+    }
+
+    public long claimedChunksSkipped() {
+        return skipStore.totalClaimedSkips();
+    }
+
+    private void recordClaimedSkips(World world, DiskChunkScanner.ScanResult result) {
+        if (!result.cancelled()) {
+            skipStore.saveClaimedSkips(world.getName(), result.chunksSkippedClaimed(), System.currentTimeMillis());
+        }
     }
 
     public boolean isRunning(String world) {

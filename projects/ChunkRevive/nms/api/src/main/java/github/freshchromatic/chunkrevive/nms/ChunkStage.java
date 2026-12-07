@@ -35,6 +35,7 @@ public enum ChunkStage {
             case "full" -> FULL;
             case "heightmaps", "spawn" -> SPAWN;
             case "light" -> LIGHT;
+            case "initialize_light" -> FEATURES;
             case "features" -> FEATURES;
             case "terrain", "carvers", "liquid_carvers" -> CARVERS;
             case "surface" -> SURFACE;

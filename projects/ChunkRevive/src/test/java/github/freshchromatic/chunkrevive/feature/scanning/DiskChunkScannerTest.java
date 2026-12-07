@@ -8,6 +8,7 @@ import github.freshchromatic.chunkrevive.feature.structure.StructureRegistry;
 import github.freshchromatic.chunkrevive.integration.protection.LandProtection;
 import github.freshchromatic.chunkrevive.integration.protection.ProtectionChecks;
 import github.freshchromatic.chunkrevive.nms.ChunkCoordinate;
+import github.freshchromatic.chunkrevive.nms.ChunkSkipFilter;
 import github.freshchromatic.chunkrevive.nms.DiskChunkSession;
 import github.freshchromatic.chunkrevive.nms.RegionScanResult;
 import github.freshchromatic.chunkrevive.nms.StoredChunk;
@@ -23,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -79,7 +81,7 @@ class DiskChunkScannerTest {
         when(world.getName()).thenReturn("world");
         var session = mock(DiskChunkSession.class);
         when(session.regionFolder()).thenReturn(directory);
-        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any())).thenReturn(new RegionScanResult(List.of(chunk(
+        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any(), any())).thenReturn(new RegionScanResult(List.of(chunk(
             31, 0)), 0));
         var gateway = mock(WorldScanGateway.class);
         when(gateway.openDiskSession(world)).thenReturn(session);
@@ -106,7 +108,7 @@ class DiskChunkScannerTest {
         when(world.getName()).thenReturn("world");
         var session = mock(DiskChunkSession.class);
         when(session.regionFolder()).thenReturn(directory);
-        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any())).thenAnswer(invocation -> {
+        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any(), any())).thenAnswer(invocation -> {
             int x = invocation.getArgument(0);
             return x == 0 ? new RegionScanResult(List.of(chunk(0, 0), chunk(1, 0), chunk(9, 0)), 1)
                 : new RegionScanResult(List.of(chunk(-1, 0)), 2);
@@ -130,13 +132,49 @@ class DiskChunkScannerTest {
     }
 
     @Test
+    void alreadyMarkedChunksAreSkippedBeforeTheyAreRead(@TempDir Path directory) throws Exception {
+        Files.createFile(directory.resolve("r.0.0.mca"));
+        var world = mock(World.class);
+        when(world.getName()).thenReturn("world");
+        var session = mock(DiskChunkSession.class);
+        when(session.regionFolder()).thenReturn(directory);
+        var skippedByFilter = new AtomicBoolean();
+        var readByFilter = new AtomicBoolean();
+        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any(), any())).thenAnswer(invocation -> {
+            ChunkSkipFilter skip = invocation.getArgument(4);
+            skippedByFilter.set(skip.skips(1, 0));
+            readByFilter.set(!skip.skips(2, 0));
+            return new RegionScanResult(List.of(chunk(2, 0)), 0);
+        });
+        var gateway = mock(WorldScanGateway.class);
+        when(gateway.openDiskSession(world)).thenReturn(session);
+        var marks = mock(MarkRegistry.class);
+        when(marks.findInArea("world", 0, 31, 0, 31)).thenReturn(List.of(new MarkedChunk("world", 1, 0, new UUID(0L, 0L), 0L)));
+        when(marks.markChunksPersisted(any())).thenAnswer(invocation -> CompletableFuture.completedFuture(
+            invocation.getArgument(0)));
+        var config = new PluginConfig();
+        config.landProtection.scanClaims = false;
+        config.structure.enabled = false;
+        var scanner = new DiskChunkScanner(marks, mock(StructureRegistry.class), mock(LandProtection.class), config,
+            mock(ProtectionChecks.class), gateway, Runnable::run);
+
+        var result = scanner.scan(world, null, null).get(5, TimeUnit.SECONDS);
+
+        assertTrue(skippedByFilter.get());
+        assertTrue(readByFilter.get());
+        assertEquals(2, result.chunksFound());
+        assertEquals(1, result.chunksMarked());
+        assertEquals(1, result.chunksSkippedExisting());
+    }
+
+    @Test
     void diskScanChecksLandProtectionOnGlobalScheduler(@TempDir Path directory) throws Exception {
         Files.createFile(directory.resolve("r.0.0.mca"));
         var world = mock(World.class);
         when(world.getName()).thenReturn("world");
         var session = mock(DiskChunkSession.class);
         when(session.regionFolder()).thenReturn(directory);
-        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any())).thenReturn(new RegionScanResult(List.of(chunk(
+        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any(), any())).thenReturn(new RegionScanResult(List.of(chunk(
             0, 0)), 0));
         var gateway = mock(WorldScanGateway.class);
         when(gateway.openDiskSession(world)).thenReturn(session);
@@ -213,7 +251,7 @@ class DiskChunkScannerTest {
         when(world.getName()).thenReturn("world");
         var session = mock(DiskChunkSession.class);
         when(session.regionFolder()).thenReturn(directory);
-        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any())).thenThrow(new IOException(
+        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any(), any())).thenThrow(new IOException(
             "disk read failed"));
         var gateway = mock(WorldScanGateway.class);
         when(gateway.openDiskSession(world)).thenReturn(session);
@@ -236,7 +274,7 @@ class DiskChunkScannerTest {
         var proceed = new CountDownLatch(1);
         var session = mock(DiskChunkSession.class);
         when(session.regionFolder()).thenReturn(directory);
-        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any())).thenAnswer(invocation -> {
+        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any(), any())).thenAnswer(invocation -> {
             started.countDown();
             assertTrue(proceed.await(5, TimeUnit.SECONDS));
             return new RegionScanResult(List.of(chunk(0, 0)), 0);
@@ -262,7 +300,7 @@ class DiskChunkScannerTest {
         when(world.getName()).thenReturn("world");
         var session = mock(DiskChunkSession.class);
         when(session.regionFolder()).thenReturn(directory);
-        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any())).thenReturn(new RegionScanResult(List.of(chunk(
+        when(session.scanRegion(anyInt(), anyInt(), any(), any(), any(), any())).thenReturn(new RegionScanResult(List.of(chunk(
             0, 0)), 0));
         var gateway = mock(WorldScanGateway.class);
         when(gateway.openDiskSession(world)).thenReturn(session);

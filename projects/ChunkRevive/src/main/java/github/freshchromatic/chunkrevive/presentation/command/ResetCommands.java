@@ -21,6 +21,7 @@ import org.bukkit.World;
 import org.incendo.cloud.context.CommandContext;
 
 import java.util.Collection;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.List;
 import java.util.Optional;
@@ -279,17 +280,35 @@ public final class ResetCommands {
                 resetService::confirmationTimeoutSeconds, confirmCommand)) {
                 return;
             }
-            var selection = confirmationManager.consumePayload(sender.commanderId(), key, MarkedChunkSelection.class);
+            var selection = confirmationManager.consumePayload(sender.commanderId(), key,
+                ResetService.StreamedSelection.class);
             if (selection.isEmpty()) {
                 CommandMessageRouter.send(plugin, sender, messages.scan.confirmExpired.asComponent());
                 return;
             }
-            deletionService.queueChunks(sender, selection.get().chunks());
+            startStreamed(sender, selection.get());
             return;
         }
 
-        List<MarkedChunk> chunks = resetService.markedDeletionTargets(requestedWorld);
-        if (chunks.isEmpty()) {
+        CommandMessageRouter.send(plugin, sender, Component.text(messages.text("reset-planning")).color(
+            AdminTuiBuilder.SECONDARY));
+        CompletableFuture.supplyAsync(() -> resetService.scanStreamed(ResetService.StreamedMode.DELETE_MARKED,
+            ResetService.RegenScope.ALL, requestedWorld)).whenComplete((selection, failure) -> {
+                if (failure != null) {
+                    plugin.getLogger().severe("Failed to scan marked chunks: " + failure.getMessage());
+                    return;
+                }
+                if (CommandMessageRouter.dispatchGlobal(plugin, () -> confirmDeleteMarked(sender, requestedWorld, key,
+                    selection))) {
+                    return;
+                }
+                confirmDeleteMarked(sender, requestedWorld, key, selection);
+            });
+    }
+
+    private void confirmDeleteMarked(Commander sender, String requestedWorld, String key,
+        ResetService.StreamedSelection selection) {
+        if (selection.isEmpty()) {
             CommandMessageRouter.send(plugin, sender, Component.text(requestedWorld == null ? messages.text(
                 "reset-no-deletable") : messages.text("reset-no-deletable-world", requestedWorld)).color(
                     AdminTuiBuilder.SECONDARY));
@@ -297,11 +316,20 @@ public final class ResetCommands {
         }
         String confirmCommand = "/cr delete marked" + (requestedWorld == null ? "" : " " + requestedWorld)
             + " --confirm";
-        confirmationManager.request(sender.commanderId(), key, resetService.confirmationTimeoutSeconds(),
-            new MarkedChunkSelection(chunks));
+        confirmationManager.request(sender.commanderId(), key, resetService.confirmationTimeoutSeconds(), selection);
         CommandMessageRouter.send(plugin, sender, Component.text(messages.text("reset-delete-marked-confirm",
-            chunks.size(), resetService.confirmationTimeoutSeconds(), confirmCommand)).color(TextColor.color(
+            selection.chunkCount(), resetService.confirmationTimeoutSeconds(), confirmCommand)).color(TextColor.color(
                 0xFFAA00)));
+    }
+
+    private void startStreamed(Commander sender, ResetService.StreamedSelection selection) {
+        if (!resetService.startStreamed(sender, selection)) {
+            CommandMessageRouter.send(plugin, sender, Component.text(messages.text("reset-stream-busy")).color(
+                AdminTuiBuilder.SEVERE));
+            return;
+        }
+        CommandMessageRouter.send(plugin, sender, Component.text(messages.text("reset-stream-started",
+            selection.chunkCount(), selection.regions().size())).color(AdminTuiBuilder.SECONDARY));
     }
 
     public void deleteHereStructure(CommandContext<PlayerCommander> ctx, boolean confirmed) {
@@ -575,6 +603,11 @@ public final class ResetCommands {
         }
         var confirmedSelection = confirmed ? confirmationManager.consumePayload(sender.commanderId(), key,
             MarkedChunkSelection.class) : Optional.<MarkedChunkSelection>empty();
+        if (confirmedSelection.isEmpty() && resetService.exceedsInMemoryLimit()) {
+            CommandMessageRouter.send(plugin, sender, Component.text(messages.text("in-memory-limit-exceeded",
+                resetService.inMemoryLimit())).color(AdminTuiBuilder.SEVERE));
+            return;
+        }
         var chunks = confirmedSelection.map(MarkedChunkSelection::chunks).orElseGet(
             () -> resetService.regenerationTargets(scope));
 
@@ -640,37 +673,50 @@ public final class ResetCommands {
             return;
         }
         var confirmedSelection = confirmed ? confirmationManager.consumePayload(sender.commanderId(), key,
-            BulkResetSelection.class) : Optional.<BulkResetSelection>empty();
-        var chunks = confirmedSelection.map(BulkResetSelection::targets).orElseGet(
-            () -> resetService.regenerationTargets(scope));
-        var plan = confirmedSelection.map(BulkResetSelection::plan).orElseGet(() -> resetService.previewResetBulk(
-            chunks));
-        if (plan.isEmpty()) {
+            ResetService.StreamedSelection.class) : Optional.<ResetService.StreamedSelection>empty();
+        if (confirmedSelection.isPresent()) {
+            continueResetAll(sender, scopeName, key, confirmed, confirmedSelection.get(), true);
+            return;
+        }
+        CommandMessageRouter.send(plugin, sender, Component.text(messages.text("reset-planning")).color(
+            AdminTuiBuilder.SECONDARY));
+        CompletableFuture.supplyAsync(() -> resetService.scanStreamed(ResetService.StreamedMode.RESET_STRATEGY, scope,
+            null)).whenComplete((selection, failure) -> {
+                if (failure != null) {
+                    plugin.getLogger().severe("Failed to plan reset all: " + failure.getMessage());
+                    return;
+                }
+                if (CommandMessageRouter.dispatchGlobal(plugin, () -> continueResetAll(sender, scopeName, key,
+                    confirmed, selection, false))) {
+                    return;
+                }
+                continueResetAll(sender, scopeName, key, confirmed, selection, false);
+            });
+    }
+
+    private void continueResetAll(Commander sender, String scopeName, String key, boolean confirmed,
+        ResetService.StreamedSelection selection, boolean hasConfirmedSelection) {
+        if (selection.isEmpty()) {
             CommandMessageRouter.send(plugin, sender, messages.regen.noneMarked.asComponent());
             return;
         }
-        if (!plan.regenerateChunks().isEmpty() && resetService.regenerationQueueRunning()) {
-            CommandMessageRouter.send(plugin, sender, Component.text(messages.text("reset-busy")).color(
-                AdminTuiBuilder.SEVERE));
-            return;
-        }
 
-        boolean requiresConfirmation = resetService.bulkResetRequiresConfirmation(plan, chunks.size())
+        boolean requiresConfirmation = resetService.streamedResetRequiresConfirmation(selection)
             || confirmationManager.landProtectionIncomplete();
         String confirmCommand = "/cr reset all " + scopeName + " --confirm";
         if (requiresConfirmation && !confirmed) {
             confirmationManager.request(sender.commanderId(), key, resetService.confirmationTimeoutSeconds(),
-                new BulkResetSelection(chunks, plan, null));
-            CommandMessageRouter.send(plugin, sender, Component.text(messages.text("reset-plan-confirm",
-                plan.deleteRegions().size(), plan.deleteChunks().size(), plan.regenerateChunks().size(),
-                resetService.confirmationTimeoutSeconds(), confirmCommand)).color(TextColor.color(0xFFAA00)));
+                selection);
+            CommandMessageRouter.send(plugin, sender, Component.text(messages.text("reset-stream-confirm",
+                selection.chunkCount(), selection.regions().size(), resetService.confirmationTimeoutSeconds(),
+                confirmCommand)).color(TextColor.color(0xFFAA00)));
             return;
         }
-        if (requiresConfirmation && confirmedSelection.isEmpty()) {
+        if (requiresConfirmation && !hasConfirmedSelection) {
             CommandMessageRouter.send(plugin, sender, messages.scan.confirmExpired.asComponent());
             return;
         }
-        bulkReset(sender, plan);
+        startStreamed(sender, selection);
     }
 
     // ── fullmark / radiusmark / resetmark ──────────────────────────────────────

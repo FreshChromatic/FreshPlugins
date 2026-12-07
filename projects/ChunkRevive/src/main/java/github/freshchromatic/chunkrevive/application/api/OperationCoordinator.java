@@ -119,6 +119,9 @@ final class OperationCoordinator {
         if (request.type() == OperationType.SCAN_EXISTING_CHUNKS) {
             return previewScan(owner, request, context);
         }
+        if (resets.exceedsInMemoryLimit()) {
+            throw new IllegalArgumentException("TOO_MANY_MARKED_CHUNKS");
+        }
         List<MarkedChunk> candidates = OperationTargets.resolve(request.targets(), marks.getMarkedChunks());
         List<PreviewRejection> rejected = new ArrayList<>();
         List<MarkedChunk> accepted = new ArrayList<>();

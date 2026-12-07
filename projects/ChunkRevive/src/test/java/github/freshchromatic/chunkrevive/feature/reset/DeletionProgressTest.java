@@ -20,6 +20,16 @@ class DeletionProgressTest {
     }
 
     @Test
+    void holdsReportsInsideTheMinimumGapAndFoldsThemIntoTheNextOne() {
+        var progress = new DeletionProgress();
+        assertEquals(List.of(new DeletionProgress.Amount(5, 50)), progress.record(5, 50, 5, 1_000L, 10_000L));
+        assertEquals(List.of(), progress.record(5, 50, 5, 1_000L, 10_500L));
+        assertEquals(List.of(new DeletionProgress.Amount(5, 50), new DeletionProgress.Amount(5, 50)), progress.record(
+            5, 50, 5, 1_000L, 11_000L));
+        assertEquals(new DeletionProgress.Amount(15, 150), progress.finish().total());
+    }
+
+    @Test
     void smallFinishedBatchOnlyReportsTotalAndResets() {
         var progress = new DeletionProgress();
         assertEquals(List.of(), progress.record(2, 17, 5));

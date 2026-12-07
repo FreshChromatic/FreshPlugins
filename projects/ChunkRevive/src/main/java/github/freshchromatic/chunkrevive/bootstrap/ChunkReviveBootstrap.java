@@ -84,7 +84,8 @@ final class ChunkReviveBootstrap {
             return null;
         }
 
-        var repository = new PersistenceRepository(database);
+        var repository = new PersistenceRepository(database, config.database.sqlite.cacheMegabytes,
+            config.database.sqlite.mmapMegabytes);
         try {
             repository.init();
         } catch (IllegalStateException failure) {
@@ -128,7 +129,7 @@ final class ChunkReviveBootstrap {
         var diskChunkScanner = new DiskChunkScanner(markRegistry, structureRegistry, landProtection, config,
             integrationApi, plugin);
         var chunkScanService = new ChunkScanService(markRegistry, diskChunkScanner,
-            NmsPlatformLoader.load().worldScan(), configManager::config, protectedMarks);
+            NmsPlatformLoader.load().worldScan(), configManager::config, protectedMarks, repository);
 
         var deletionService = new DeletionService(plugin, markRegistry, repository, config, messages, integrationApi,
             chunkMutationCoordinator);

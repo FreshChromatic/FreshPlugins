@@ -35,6 +35,8 @@ final class MarkIndex {
 
     private record Pending(MarkedChunk chunk, boolean added) {}
 
+    private record RegionGroup(String world, int rx, int rz, UUID groupId) {}
+
     private final MarkStore                            store;
     private final Map<MarkedChunk, Pending>            pending = new ConcurrentHashMap<>();
     private final Map<RegionKey, Map<MarkedChunk, MarkedChunk>> regions = new ConcurrentHashMap<>();
@@ -152,6 +154,49 @@ final class MarkIndex {
             counts = counts.plus(change.chunk(), change.added() ? 1 : -1);
         }
         return counts;
+    }
+
+    /**
+     * Counts marks per region. Without {@code splitStructures} every mark is reported with a null structure group,
+     * which avoids reading the structure column of every row.
+     */
+    List<MarkRegionCount> regionCounts(boolean splitStructures) {
+        Map<MarkedChunk, Pending> changes = Map.copyOf(pending);
+        Map<RegionGroup, Long> totals = new HashMap<>();
+        for (MarkRegionCount count : store.regionCounts()) {
+            totals.merge(new RegionGroup(count.world(), count.regionX(), count.regionZ(), null), count.chunks(),
+                Long::sum);
+        }
+        for (Pending change : changes.values()) {
+            MarkedChunk chunk = change.chunk();
+            totals.merge(new RegionGroup(chunk.world(), chunk.cx() >> REGION_SHIFT, chunk.cz() >> REGION_SHIFT, null),
+                change.added() ? 1L : -1L, Long::sum);
+        }
+        if (splitStructures) {
+            for (MarkRegionCount count : store.structureRegionCounts()) {
+                moveToStructure(totals, count.world(), count.regionX(), count.regionZ(), count.structureGroupId(),
+                    count.chunks());
+            }
+            for (Pending change : changes.values()) {
+                MarkedChunk chunk = change.chunk();
+                if (chunk.structureGroupId() != null) {
+                    moveToStructure(totals, chunk.world(), chunk.cx() >> REGION_SHIFT, chunk.cz() >> REGION_SHIFT,
+                        chunk.structureGroupId(), change.added() ? 1L : -1L);
+                }
+            }
+        }
+        return totals.entrySet()
+            .stream()
+            .filter(entry -> entry.getValue() > 0)
+            .map(entry -> new MarkRegionCount(entry.getKey().world(), entry.getKey().rx(), entry.getKey().rz(),
+                entry.getKey().groupId(), entry.getValue()))
+            .toList();
+    }
+
+    private static void moveToStructure(Map<RegionGroup, Long> totals, String world, int rx, int rz, UUID groupId,
+        long chunks) {
+        totals.merge(new RegionGroup(world, rx, rz, groupId), chunks, Long::sum);
+        totals.merge(new RegionGroup(world, rx, rz, null), -chunks, Long::sum);
     }
 
     long countForWorld(String world) {

@@ -84,7 +84,8 @@ class BiomeRegionServiceTest {
 
         @Override
         public RegionScanResult scanRegion(int regionX, int regionZ, ChunkStage minimumStage,
-            java.util.function.Predicate<String> structureFilter, java.util.function.BooleanSupplier cancelled) {
+            java.util.function.Predicate<String> structureFilter, github.freshchromatic.chunkrevive.nms.ChunkSkipFilter skip,
+            java.util.function.BooleanSupplier cancelled) {
             throw new UnsupportedOperationException();
         }
 

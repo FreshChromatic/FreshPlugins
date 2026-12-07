@@ -7,7 +7,9 @@ import github.freshchromatic.chunkrevive.nms.WorldInspectionGateway;
 import github.freshchromatic.chunkrevive.nms.v1_21_11.inspection.V1_21_11WorldInspectionGateway;
 import github.freshchromatic.chunkrevive.nms.ChunkStorageGateway;
 import github.freshchromatic.chunkrevive.nms.v1_21_11.storage.V1_21_11ChunkStorageGateway;
+import github.freshchromatic.chunkrevive.nms.PlayerSuspensionGateway;
 import github.freshchromatic.chunkrevive.nms.WorldScanGateway;
+import github.freshchromatic.chunkrevive.nms.v1_21_11.suspension.V1_21_11PlayerSuspensionGateway;
 import github.freshchromatic.chunkrevive.nms.v1_21_11.scan.V1_21_11WorldScanGateway;
 
 import java.util.Set;
@@ -18,6 +20,7 @@ public final class V1_21_11NmsPlatform implements NmsPlatform {
     private final WorldInspectionGateway worldInspection = new V1_21_11WorldInspectionGateway();
     private final ChunkStorageGateway    chunkStorage    = new V1_21_11ChunkStorageGateway();
     private final WorldScanGateway       worldScan       = new V1_21_11WorldScanGateway();
+    private final PlayerSuspensionGateway playerSuspension = new V1_21_11PlayerSuspensionGateway();
 
     @Override
     public Set<String> supportedMinecraftVersions() {
@@ -42,5 +45,10 @@ public final class V1_21_11NmsPlatform implements NmsPlatform {
     @Override
     public WorldScanGateway worldScan() {
         return worldScan;
+    }
+
+    @Override
+    public PlayerSuspensionGateway playerSuspension() {
+        return playerSuspension;
     }
 }

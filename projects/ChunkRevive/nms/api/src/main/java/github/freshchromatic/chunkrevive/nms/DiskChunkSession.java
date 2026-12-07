@@ -13,7 +13,7 @@ public interface DiskChunkSession extends AutoCloseable {
     boolean exists(int chunkX, int chunkZ, ChunkStage minimumStage);
 
     RegionScanResult scanRegion(int regionX, int regionZ, ChunkStage minimumStage, Predicate<String> structureFilter,
-        BooleanSupplier cancelled) throws IOException;
+        ChunkSkipFilter skip, BooleanSupplier cancelled) throws IOException;
 
     @Override
     void close();

@@ -1,8 +1,10 @@
 package github.freshchromatic.chunkrevive.infrastructure.persistence;
 
 import github.freshchromatic.chunkrevive.feature.marking.MarkCounts;
+import github.freshchromatic.chunkrevive.feature.marking.MarkRegionCount;
 import github.freshchromatic.chunkrevive.feature.marking.MarkedChunk;
 import github.freshchromatic.chunkrevive.feature.marking.MarkStore;
+import github.freshchromatic.chunkrevive.feature.scanning.ScanSkipStore;
 import github.freshchromatic.chunkrevive.feature.structure.StructureGroup;
 import github.freshchromatic.chunkrevive.feature.structure.StructureStore;
 import github.freshchromatic.chunkrevive.feature.reset.DeletionJobStore;
@@ -29,7 +31,8 @@ import java.util.concurrent.CompletableFuture;
  * <p>Table-specific SQL lives in focused stores. Cross-table operations remain here so their
  * transaction boundary cannot accidentally be split by callers.</p>
  */
-public final class PersistenceRepository implements MarkStore, StructureStore, DeletionJobStore, OperationStore {
+public final class PersistenceRepository implements MarkStore, StructureStore, DeletionJobStore, OperationStore,
+    ScanSkipStore {
 
     private static final String STRUCTURE_GROUP_INDEX = "idx_marked_chunks_structure_group";
 
@@ -83,6 +86,12 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
             source_plugin TEXT NOT NULL, correlation_id TEXT, failure_code TEXT,
             failure_message TEXT, failure_details TEXT
         )""";
+    private static final String CREATE_SCAN_SKIPS_TABLE              = """
+        CREATE TABLE IF NOT EXISTS scan_skips (
+            world          TEXT    PRIMARY KEY,
+            claimed_chunks INTEGER NOT NULL,
+            updated_at     INTEGER NOT NULL
+        )""";
     private static final String CREATE_OPERATION_DELETION_JOBS_TABLE = """
         CREATE TABLE IF NOT EXISTS operation_deletion_jobs (
             operation_id TEXT NOT NULL,
@@ -96,15 +105,25 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
     private final SqlDeletionJobStore       deletionJobs;
     private final SqlStructureStore         structureGroups;
     private final SqlOperationStore         operations;
+    private final SqlScanSkipStore          scanSkips;
     private final boolean                   mysql;
+    private final int                       cacheMegabytes;
+    private final int                       mmapMegabytes;
 
     public PersistenceRepository(Database db) {
+        this(db, 0, 0);
+    }
+
+    public PersistenceRepository(Database db, int cacheMegabytes, int mmapMegabytes) {
         this.db = db;
+        this.cacheMegabytes = cacheMegabytes;
+        this.mmapMegabytes = mmapMegabytes;
         this.mysql = db instanceof MySqlDatabase && !(db instanceof SqliteDatabase);
         this.markedChunks = new SqlMarkStore(db, connectionLock, mysql);
         this.deletionJobs = new SqlDeletionJobStore(db, connectionLock, mysql);
         this.structureGroups = new SqlStructureStore(db, connectionLock);
         this.operations = new SqlOperationStore(db, connectionLock);
+        this.scanSkips = new SqlScanSkipStore(db, connectionLock);
     }
 
     public boolean close() {
@@ -143,6 +162,7 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
             executeSchema(ADD_OPERATION_FAILURE_DETAILS_COLUMN);
         }
         executeSchema(CREATE_OPERATION_DELETION_JOBS_TABLE);
+        executeSchema(CREATE_SCAN_SKIPS_TABLE);
     }
 
     private void executeSchema(String sql) {
@@ -166,6 +186,12 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
                 try (var stmt = conn.createStatement()) {
                     stmt.execute("PRAGMA journal_mode=WAL;");
                     stmt.execute("PRAGMA synchronous=NORMAL;");
+                    if (cacheMegabytes > 0) {
+                        stmt.execute("PRAGMA cache_size=-" + cacheMegabytes * 1024L + ";");
+                    }
+                    if (mmapMegabytes > 0) {
+                        stmt.execute("PRAGMA mmap_size=" + mmapMegabytes * 1024L * 1024L + ";");
+                    }
                 }
             }
         } catch (SQLException e) {
@@ -226,6 +252,14 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
         return markedChunks.counts();
     }
 
+    public List<MarkRegionCount> regionCounts() {
+        return markedChunks.regionCounts();
+    }
+
+    public List<MarkRegionCount> structureRegionCounts() {
+        return markedChunks.structureRegionCounts();
+    }
+
     public long countForWorld(String world) {
         return markedChunks.countForWorld(world);
     }
@@ -247,6 +281,10 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
                         ps.setString(1, world);
                         ps.executeUpdate();
                     }
+                    try (PreparedStatement ps = conn.prepareStatement("DELETE FROM scan_skips WHERE world=?")) {
+                        ps.setString(1, world);
+                        ps.executeUpdate();
+                    }
                     conn.commit();
                 } catch (SQLException e) {
                     conn.rollback();
@@ -258,6 +296,16 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
                 throw new IllegalStateException("Failed to delete marks and groups for world " + world, e);
             }
         }
+    }
+
+    @Override
+    public void saveClaimedSkips(String world, long chunks, long recordedAt) {
+        scanSkips.saveClaimedSkips(world, chunks, recordedAt);
+    }
+
+    @Override
+    public long totalClaimedSkips() {
+        return scanSkips.totalClaimedSkips();
     }
 
     public void saveDeletionJobs(Collection<DeletionJob> jobs) {

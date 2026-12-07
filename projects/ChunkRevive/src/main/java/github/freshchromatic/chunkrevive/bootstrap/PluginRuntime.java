@@ -117,13 +117,16 @@ final class PluginRuntime {
         if (nextConfig.isEmpty() || nextMessages.isEmpty()) {
             return false;
         }
+        var previousProtection = configManager.config().landProtection.settings();
         configManager.applyLoaded(nextConfig.orElseThrow());
         messagesManager.applyLoaded(nextMessages.orElseThrow());
 
         var config = configManager.config();
         var messages = messagesManager.config();
         warnProviderRestart(config);
-        publicApi.protectionSettingsChanged();
+        if (!previousProtection.equals(config.landProtection.settings())) {
+            publicApi.protectionSettingsChanged();
+        }
         applyTerrainConfig(config);
 
         markRegistry.setConfig(config);

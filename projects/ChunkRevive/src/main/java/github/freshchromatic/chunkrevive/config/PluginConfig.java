@@ -1,5 +1,6 @@
 package github.freshchromatic.chunkrevive.config;
 
+import github.freshchromatic.chunkrevive.feature.reset.NearbyPlayerMode;
 import github.freshchromatic.chunkrevive.feature.reset.ResetMethod;
 import github.freshchromatic.chunkrevive.feature.structure.StructureAliases;
 import github.freshchromatic.chunkrevive.nms.BiomeMatchMode;
@@ -9,6 +10,7 @@ import org.spongepowered.configurate.objectmapping.ConfigSerializable;
 import org.spongepowered.configurate.objectmapping.meta.Comment;
 import org.spongepowered.configurate.objectmapping.meta.Setting;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -71,6 +73,17 @@ public final class PluginConfig implements Config {
             }
             return parsePolicy(provider.structurePolicy, Structure.PartialClaimPolicy.ABORT_WHOLE);
         }
+
+        public Settings settings() {
+            return new Settings(scanClaims, defaultStructurePolicy, Providers.IDS.stream()
+                .map(id -> providers.byId(id))
+                .map(provider -> new ProviderSettings(provider.enabled, provider.structurePolicy))
+                .toList());
+        }
+
+        public record ProviderSettings(boolean enabled, String structurePolicy) {}
+
+        public record Settings(boolean scanClaims, String defaultStructurePolicy, List<ProviderSettings> providers) {}
 
         private static Structure.PartialClaimPolicy parsePolicy(String value, Structure.PartialClaimPolicy fallback) {
             try {
@@ -180,22 +193,66 @@ public final class PluginConfig implements Config {
         @Comment("Combine empty-region pruning completion messages into one progress message per this many regions.")
         public int progressReportRegions = 100;
 
+        @Setting("progress-report-interval-seconds")
+        @Comment("Minimum seconds between two deletion progress messages, even when the chunk or region threshold is reached sooner.")
+        public int progressReportIntervalSeconds = 30;
+
+        @Setting("feed-regions-per-batch")
+        @Comment("World-wide delete and reset operations load marks from the database this many Anvil regions at a time instead of queueing every chunk at once.")
+        public int feedRegionsPerBatch = 64;
+
+        @Setting("feed-low-water-jobs")
+        @Comment("The next batch of regions is loaded once the pending deletion jobs fall below this count.")
+        public int feedLowWaterJobs = 65536;
+
         @Setting("region-batches-per-cycle")
-        @Comment("Maximum number of distinct Anvil regions processed per deletion cycle. Values are clamped to 1-64.")
-        public int regionBatchesPerCycle = 4;
+        @Comment("Maximum number of distinct Anvil regions processed per deletion cycle. Each region needs two cycles to pass its cold check, so this caps throughput at roughly this many regions per second. Values are clamped to 1-256.")
+        public int regionBatchesPerCycle = 64;
+
+        @Setting("cold-check-lookahead-cycles")
+        @Comment("Extra region batches kept through their first cold check while earlier batches are being deleted, "
+            + "as a multiple of region-batches-per-cycle. Higher values let deletion run without waiting for the next "
+            + "check interval; 0 disables the lookahead. Values are clamped to 0-16.")
+        public int coldCheckLookaheadCycles = 4;
 
         @Setting("chunks-per-region-batch")
         @Comment("Maximum chunk deletions submitted for each selected Anvil region per cycle. "
             + "This is the primary deletion I/O throttle; values are clamped to 1-1024.")
-        public int chunksPerRegionBatch = 256;
+        public int chunksPerRegionBatch = 1024;
 
         @Setting("resume-on-startup")
         @Comment("Persist deletion jobs and resume unfinished work after a server restart.")
         public boolean resumeOnStartup = true;
 
         @Setting("player-safety-padding-chunks")
-        @Comment("Additional cold chunks required around online chunk-delete and region-prune targets before deletion may start.")
+        @Comment("Additional cold chunks required around online chunk-delete and region-prune targets before deletion may start. Only used when nearby-player-mode is WAIT.")
         public int playerSafetyPaddingChunks = 12;
+
+        @Setting("nearby-player-mode")
+        @Comment("What to do when a player is close enough to keep the target chunks loaded.\n"
+            + "WAIT: the job waits until every player has walked away.\n"
+            + "SUSPEND: nearby players are briefly removed from the world without disconnecting them, the chunks are deleted, and the players are placed back where they stood.")
+        public String nearbyPlayerMode = "WAIT";
+
+        @Setting("suspend-max-seconds")
+        @Comment("SUSPEND only: longest time players may stay removed while waiting for the chunks to unload (5-14). Unloading normally takes about 11 seconds; the client disconnects after about 15 seconds without keep-alive replies.")
+        public int suspendMaxSeconds = 14;
+
+        @Setting("suspend-retry-seconds")
+        @Comment("SUSPEND only: after a suspension fails to clear the chunks (for example a force-loaded chunk or another plugin's ticket), players are not suspended for the same region again for this long.")
+        public int suspendRetrySeconds = 120;
+
+        public NearbyPlayerMode nearbyPlayerModeEnum() {
+            return NearbyPlayerMode.parse(nearbyPlayerMode, NearbyPlayerMode.WAIT);
+        }
+
+        public Duration suspendMaxDuration() {
+            return Duration.ofSeconds(Math.clamp(suspendMaxSeconds, 5, 14));
+        }
+
+        public Duration suspendRetryDuration() {
+            return Duration.ofSeconds(Math.max(0, suspendRetrySeconds));
+        }
 
         @Setting("force-region-file-to-disk")
         @Comment("Force the empty 8 KiB region header to stable storage after online truncation. Safer, but adds an fsync per file.")
@@ -218,6 +275,16 @@ public final class PluginConfig implements Config {
         public static class Sqlite {
 
             public String file = "chunkrevive.db";
+
+            @Setting("cache-megabytes")
+            @Comment("SQLite page cache size in megabytes. Large mark tables delete much faster when the hot pages "
+                + "stay in memory. 0 keeps the SQLite default. Applied when the plugin starts.")
+            public int cacheMegabytes = 256;
+
+            @Setting("mmap-megabytes")
+            @Comment("Maximum megabytes of the SQLite file mapped into memory for reads. 0 disables memory mapping. "
+                + "Applied when the plugin starts.")
+            public int mmapMegabytes = 1024;
         }
 
         @ConfigSerializable
@@ -569,6 +636,10 @@ public final class PluginConfig implements Config {
         @Setting("bulk-regen-confirm-threshold-chunks")
         @Comment("/cr regenallmark only requires confirmation when the chunks about to be queued exceed this count")
         public int bulkRegenConfirmThresholdChunks = 50;
+
+        @Setting("max-in-memory-targets")
+        @Comment("Operations that must hold every target in memory (batch regeneration, API previews) are refused above this many marked chunks. World-wide delete and reset stream from the database and are not limited.")
+        public int maxInMemoryTargets = 1_000_000;
     }
 
     @ConfigSerializable

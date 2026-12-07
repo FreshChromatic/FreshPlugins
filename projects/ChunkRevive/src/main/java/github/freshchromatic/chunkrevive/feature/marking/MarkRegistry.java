@@ -24,6 +24,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -57,7 +61,17 @@ public final class MarkRegistry {
     private final Map<String, CompletableFuture<Void>>      worldResetCompletions  = new HashMap<>();
 
     private final RegenerationQueue regenerationQueue;
-    private MarkDisplay             markDisplay;
+
+    // The store serializes every statement on one connection, so a single worker keeps queued deletion batches from
+    // blocking threads of the shared common pool while they wait for that connection.
+    private final ExecutorService deletionUnmarkExecutor = new ThreadPoolExecutor(0, 1, 30L, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(), task -> {
+            var thread = new Thread(task, "chunkrevive-deletion-unmark");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+    private MarkDisplay markDisplay;
 
     public MarkRegistry(MarkStore repository, RegenerationService regenerationService, PluginConfig config,
         Messages messages, LandProtection landProtection) {
@@ -391,7 +405,8 @@ public final class MarkRegistry {
         List<MarkedChunk> targets = List.copyOf(chunks);
         List<String> worlds = targets.stream().map(MarkedChunk::world).distinct().toList();
         try {
-            withWorldResetRetry(worlds, () -> CompletableFuture.runAsync(() -> unmarkAfterDeletionNow(targets))).join();
+            withWorldResetRetry(worlds, () -> CompletableFuture.runAsync(() -> unmarkAfterDeletionNow(targets),
+                deletionUnmarkExecutor)).join();
         } catch (CompletionException failure) {
             if (failure.getCause() instanceof RuntimeException runtimeFailure) {
                 throw runtimeFailure;
@@ -550,6 +565,10 @@ public final class MarkRegistry {
 
     public MarkCounts counts() {
         return markedChunks.counts();
+    }
+
+    public List<MarkRegionCount> regionCounts(boolean splitStructures) {
+        return markedChunks.regionCounts(splitStructures);
     }
 
     /** Lazily pages through the database; every call starts a fresh pass. */

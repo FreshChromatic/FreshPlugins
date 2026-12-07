@@ -11,11 +11,11 @@ import github.freshchromatic.chunkrevive.api.integration.ProtectionBatchResult;
 import github.freshchromatic.chunkrevive.api.integration.ProtectionDecision;
 import github.freshchromatic.chunkrevive.api.model.ChunkKey;
 import github.freshchromatic.chunkrevive.integration.protection.ProtectionChecks;
-import github.freshchromatic.chunkrevive.nms.ChunkArea;
 import github.freshchromatic.chunkrevive.nms.ChunkCoordinate;
 import github.freshchromatic.chunkrevive.nms.ChunkStorageGateway;
 import github.freshchromatic.chunkrevive.nms.EmptyRegionInfo;
 import github.freshchromatic.chunkrevive.nms.NmsPlatformLoader;
+import github.freshchromatic.chunkrevive.nms.PlayerSuspensionGateway;
 import github.freshchromatic.freshlib.command.PlayerCommander;
 import github.freshchromatic.freshlib.config.Messages.ComponentMessage;
 import github.freshchromatic.freshlib.scheduler.ScheduledTask;
@@ -44,12 +44,15 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 
 /**
@@ -106,11 +109,14 @@ public final class DeletionService {
     private final ChunkStorageGateway      chunkStorage;
     private final ProtectionChecks         protectionChecks;
     private final DeletionWorldAccess      worldAccess;
+    private final NearbyPlayerSuspender    nearbyPlayerSuspender;
     private final ChunkMutationCoordinator chunkMutationCoordinator;
     private final Consumer<Runnable>       workerStarter;
 
     private final Map<UUID, Job>   jobs                = new ConcurrentHashMap<>();
     private final AtomicBoolean    workerActive        = new AtomicBoolean();
+    private final AtomicLong       workerPasses        = new AtomicLong();
+    private final Set<Feed>        openFeeds           = ConcurrentHashMap.newKeySet();
     private final DeletionProgress chunkProgress       = new DeletionProgress();
     private final DeletionProgress emptyRegionProgress = new DeletionProgress();
 
@@ -123,14 +129,24 @@ public final class DeletionService {
     public DeletionService(ChunkRevivePlugin plugin, MarkRegistry markRegistry, DeletionJobStore repository,
         PluginConfig config, Messages messages, ProtectionChecks protectionChecks) {
         this(plugin, markRegistry, repository, config, messages, protectionChecks,
-            NmsPlatformLoader.load().chunkStorage(), new ChunkMutationCoordinator());
+            NmsPlatformLoader.load().chunkStorage(), new ChunkMutationCoordinator(),
+            NmsPlatformLoader.load().playerSuspension());
     }
 
     public DeletionService(ChunkRevivePlugin plugin, MarkRegistry markRegistry, DeletionJobStore repository,
         PluginConfig config, Messages messages, ProtectionChecks protectionChecks,
         ChunkMutationCoordinator chunkMutationCoordinator) {
         this(plugin, markRegistry, repository, config, messages, protectionChecks,
-            NmsPlatformLoader.load().chunkStorage(), chunkMutationCoordinator);
+            NmsPlatformLoader.load().chunkStorage(), chunkMutationCoordinator,
+            NmsPlatformLoader.load().playerSuspension());
+    }
+
+    private DeletionService(ChunkRevivePlugin plugin, MarkRegistry markRegistry, DeletionJobStore repository,
+        PluginConfig config, Messages messages, ProtectionChecks protectionChecks, ChunkStorageGateway chunkStorage,
+        ChunkMutationCoordinator chunkMutationCoordinator, PlayerSuspensionGateway suspensionGateway) {
+        this(plugin, markRegistry, repository, config, messages, protectionChecks, chunkStorage,
+            chunkMutationCoordinator, task -> Thread.ofVirtual().name("cr-online-delete").start(task),
+            suspensionGateway);
     }
 
     DeletionService(ChunkRevivePlugin plugin, MarkRegistry markRegistry, DeletionJobStore repository,
@@ -156,16 +172,27 @@ public final class DeletionService {
     DeletionService(ChunkRevivePlugin plugin, MarkRegistry markRegistry, DeletionJobStore repository,
         PluginConfig config, Messages messages, ProtectionChecks protectionChecks, ChunkStorageGateway chunkStorage,
         ChunkMutationCoordinator chunkMutationCoordinator, Consumer<Runnable> workerStarter) {
+        this(plugin, markRegistry, repository, config, messages, protectionChecks, chunkStorage,
+            chunkMutationCoordinator, workerStarter, UnsupportedPlayerSuspension.INSTANCE);
+    }
+
+    private DeletionService(ChunkRevivePlugin plugin, MarkRegistry markRegistry, DeletionJobStore repository,
+        PluginConfig config, Messages messages, ProtectionChecks protectionChecks, ChunkStorageGateway chunkStorage,
+        ChunkMutationCoordinator chunkMutationCoordinator, Consumer<Runnable> workerStarter,
+        PlayerSuspensionGateway suspensionGateway) {
         this.plugin = plugin;
         this.markRegistry = markRegistry;
         this.repository = repository;
         this.chunkStorage = chunkStorage;
         this.chunkMutationCoordinator = chunkMutationCoordinator;
         this.workerStarter = workerStarter;
-        this.worldAccess = new DeletionWorldAccess(plugin, markRegistry);
         this.config = config;
         this.messages = messages;
         this.protectionChecks = protectionChecks;
+        var suspension = new PlayerSuspensionService(plugin, suspensionGateway, () -> this.messages);
+        this.worldAccess = new DeletionWorldAccess(plugin, markRegistry, suspension::isSuspended);
+        this.nearbyPlayerSuspender = new NearbyPlayerSuspender(worldAccess, suspension, chunkStorage,
+            () -> this.config, () -> this.messages, () -> stopping);
     }
 
     public void start() {
@@ -389,6 +416,7 @@ public final class DeletionService {
 
     public synchronized List<CancelledDeletionJob> cancelWaitingWithIds(
         Consumer<List<CancelledDeletionJob>> onCancelled) {
+        openFeeds.forEach(feed -> feed.cancelled = true);
         List<Job> candidates = jobs.values().stream().sorted(Comparator.comparing(job -> job.id)).toList();
         List<CancelledDeletionJob> cancelled = new ArrayList<>(candidates.size());
         for (Job job : candidates) {
@@ -480,40 +508,11 @@ public final class DeletionService {
         try {
             workerStarter.accept(() -> {
                 try {
-                    int batchLimit = Math.clamp(config.deletion.regionBatchesPerCycle, 1, 64);
-                    Comparator<Job> priority = Comparator.comparingInt((Job job) -> job.coldChecks > 0 ? 0
-                        : 1)
-                        .thenComparingLong(job -> job.lastCheckedAt)
-                        .thenComparingLong(job -> job.createdAt);
-                    Map<DeletionBatchKey, Job> nextByBatch = new HashMap<>();
-                    for (Job job : jobs.values()) {
-                        if (job.state != State.WAITING_FOR_COLD) {
-                            continue;
-                        }
-                        Job current = nextByBatch.get(job.batchKey);
-                        if (current == null || priority.compare(job, current) < 0) {
-                            nextByBatch.put(job.batchKey, job);
-                        }
-                    }
-                    List<Job> nextJobs = nextByBatch.values().stream().sorted(priority).limit(batchLimit).toList();
-                    for (Job next : nextJobs) {
-                        if (next.type == Type.CHUNK_DELETE) {
-                            int regionX = Math.floorDiv(next.x, 32);
-                            int regionZ = Math.floorDiv(next.z, 32);
-                            List<Job> batch = jobs.values()
-                                .stream()
-                                .filter(job -> job.state == State.WAITING_FOR_COLD
-                                && job.type == Type.CHUNK_DELETE && job.world.equals(next.world) && Math.floorDiv(job.x, 32) == regionX && Math.floorDiv(job.z, 32) == regionZ)
-                                .sorted(Comparator.comparingLong(job -> job.createdAt))
-                                .toList();
-                            long checkedAt = System.currentTimeMillis();
-                            batch.forEach(job -> job.lastCheckedAt = checkedAt);
-                            tryRunChunkBatch(batch);
-                        } else {
-                            next.lastCheckedAt = System.currentTimeMillis();
-                            tryRun(next);
-                        }
-                    }
+                    long pass = workerPasses.incrementAndGet();
+                    boolean progressed;
+                    do {
+                        progressed = runCycle(pass);
+                    } while (progressed && !stopping && plugin.isEnabled());
                 } finally {
                     workerActive.set(false);
                 }
@@ -527,125 +526,244 @@ public final class DeletionService {
         }
     }
 
+    /**
+     * Runs one pass over the highest-priority region batches. Returns true only when chunks were actually deleted,
+     * so the worker can continue immediately; a pass that merely advanced cold checks must wait for the ticker so
+     * the cold observation stays spread over real time.
+     */
+    private boolean runCycle(long pass) {
+        int batchLimit = Math.clamp(config.deletion.regionBatchesPerCycle, 1, 256);
+        Comparator<Job> priority = Comparator.comparingInt((Job job) -> job.coldChecks > 0 ? 0 : 1)
+            .thenComparingLong(job -> job.lastCheckedAt)
+            .thenComparingLong(job -> job.createdAt);
+        Map<DeletionBatchKey, Job> nextByBatch = new HashMap<>();
+        Map<DeletionBatchKey, List<Job>> waitingChunks = new HashMap<>();
+        for (Job job : jobs.values()) {
+            if (job.state != State.WAITING_FOR_COLD) {
+                continue;
+            }
+            if (job.type == Type.CHUNK_DELETE) {
+                waitingChunks.computeIfAbsent(job.batchKey, ignored -> new ArrayList<>()).add(job);
+            }
+            Job current = nextByBatch.get(job.batchKey);
+            if (current == null || priority.compare(job, current) < 0) {
+                nextByBatch.put(job.batchKey, job);
+            }
+        }
+        List<Job> nextJobs = selectBatches(nextByBatch.values().stream().sorted(priority).toList(), batchLimit, pass);
+        List<Supplier<Boolean>> tasks = new ArrayList<>();
+        for (Job next : nextJobs) {
+            if (next.type == Type.CHUNK_DELETE) {
+                List<Job> batch = waitingChunks.get(next.batchKey)
+                    .stream()
+                    .sorted(Comparator.comparingLong(job -> job.createdAt))
+                    .toList();
+                long checkedAt = System.currentTimeMillis();
+                batch.forEach(job -> {
+                    job.lastCheckedAt = checkedAt;
+                    job.observedPass = pass;
+                });
+                tasks.add(() -> tryRunChunkBatch(batch));
+            } else {
+                next.lastCheckedAt = System.currentTimeMillis();
+                next.observedPass = pass;
+                tasks.add(() -> {
+                    tryRun(next);
+                    return false;
+                });
+            }
+        }
+        boolean parallel = tasks.size() > 1 && config.deletion.nearbyPlayerModeEnum() == NearbyPlayerMode.WAIT;
+        return parallel ? runInParallel(tasks) : runSequentially(tasks);
+    }
+
+    /**
+     * Batches whose previous cold observation is a full check interval old are deleted; the rest of the budget first
+     * observes cold batches, keeping a few cycles' worth of batches warm so deletion never waits for its own cold check.
+     * A batch is only deleted by a later worker pass than the one that last observed it cold, so the worker may keep
+     * deleting warmed batches within a pass without shortening the time any batch was observed cold.
+     */
+    private List<Job> selectBatches(List<Job> prioritized, int batchLimit, long pass) {
+        List<Job> ready = new ArrayList<>();
+        List<Job> cold = new ArrayList<>();
+        int warmed = 0;
+        for (Job job : prioritized) {
+            if (job.coldChecks == 0) {
+                cold.add(job);
+                continue;
+            }
+            warmed++;
+            if (job.observedPass < pass) {
+                ready.add(job);
+            }
+        }
+        List<Job> selected = new ArrayList<>(ready.subList(0, Math.min(batchLimit, ready.size())));
+        int lookahead = Math.clamp(config.deletion.coldCheckLookaheadCycles, 0, 16);
+        int lookaheadBudget = Math.clamp((long) batchLimit * lookahead - warmed, 0, batchLimit);
+        int coldBudget = Math.max(batchLimit - selected.size(), lookaheadBudget);
+        selected.addAll(cold.subList(0, Math.min(coldBudget, cold.size())));
+        return selected;
+    }
+
+    private boolean runSequentially(List<Supplier<Boolean>> tasks) {
+        boolean progressed = false;
+        for (Supplier<Boolean> task : tasks) {
+            if (stopping) {
+                break;
+            }
+            progressed |= task.get();
+        }
+        return progressed;
+    }
+
+    /**
+     * Region batches touch disjoint jobs and chunk leases, so their region I/O queues can overlap. SUSPEND mode stays
+     * sequential because overlapping suspensions would compete for the same players' 15-second keep-alive window.
+     */
+    private boolean runInParallel(List<Supplier<Boolean>> tasks) {
+        List<CompletableFuture<Boolean>> running;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            running = tasks.stream().map(task -> CompletableFuture.supplyAsync(task, executor)).toList();
+        }
+        boolean progressed = false;
+        RuntimeException failure = null;
+        for (CompletableFuture<Boolean> future : running) {
+            try {
+                progressed |= future.join();
+            } catch (CompletionException completion) {
+                Throwable cause = unwrap(completion);
+                if (cause instanceof Error error) {
+                    throw error;
+                }
+                if (failure == null) {
+                    failure = cause instanceof RuntimeException runtime ? runtime : completion;
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        return progressed;
+    }
+
     private record DeletionBatchKey(Type type, String world, int regionX, int regionZ) {}
 
-    private void tryRunChunkBatch(List<Job> candidates) {
+    private boolean tryRunChunkBatch(List<Job> candidates) {
         if (candidates.isEmpty()) {
-            return;
+            return false;
         }
         int chunkLimit = Math.clamp(config.deletion.chunksPerRegionBatch, 1, 1024);
         List<Job> limitedCandidates = candidates.size() <= chunkLimit ? candidates : candidates.subList(0, chunkLimit);
         World world = worldAccess.world(limitedCandidates.getFirst().world);
         if (world == null) {
             limitedCandidates.forEach(job -> fail(job, "World not found"));
-            return;
+            return false;
         }
 
-        List<Job> batch = new ArrayList<>();
-        for (Job job : limitedCandidates) {
-            if (hasClaim(world, job.x, job.z)) {
-                fail(job, "Chunk is protected by a land plugin");
-            } else {
-                job.protectionChecked = true;
-                batch.add(job);
+        List<Job> batch = List.copyOf(limitedCandidates);
+
+        var fence = DeletionFence.around(
+            batch.stream().mapToInt(job -> job.x).min().orElseThrow(),
+            batch.stream().mapToInt(job -> job.x).max().orElseThrow(),
+            batch.stream().mapToInt(job -> job.z).min().orElseThrow(),
+            batch.stream().mapToInt(job -> job.z).max().orElseThrow(),
+            chunkStorage.generationPadding(), config.deletion.playerSafetyPaddingChunks);
+
+        long acquireStarted = System.nanoTime();
+        try (var outcome = nearbyPlayerSuspender.acquire(world, batch.getFirst().batchKey.toString(), fence)) {
+            debugPhase("player-suspender", acquireStarted, batch.size());
+            if (outcome.blocked()) {
+                batch.forEach(job -> {
+                    job.coldChecks = 0;
+                    job.waitingReason = outcome.blockedReason();
+                });
+                return false;
             }
+            return deleteBatch(world, batch, fence, outcome.suspended());
         }
-        if (batch.isEmpty()) {
-            return;
-        }
+    }
 
-        int generationPadding = chunkStorage.generationPadding();
-        int lockPadding = generationPadding + Math.max(0, config.deletion.playerSafetyPaddingChunks);
-        int minX = batch.stream().mapToInt(job -> job.x).min().orElseThrow() - lockPadding;
-        int maxX = batch.stream().mapToInt(job -> job.x).max().orElseThrow() + lockPadding;
-        int minZ = batch.stream().mapToInt(job -> job.z).min().orElseThrow() - lockPadding;
-        int maxZ = batch.stream().mapToInt(job -> job.z).max().orElseThrow() + lockPadding;
-        var fencedArea = new ChunkArea(minX, maxX, minZ, maxZ);
-
-        if (worldAccess.hasNearbyPlayer(world, fencedArea)) {
+    private boolean deleteBatch(World world, List<Job> batch, DeletionFence fence, boolean suspended) {
+        if (worldAccess.hasNearbyPlayer(world, fence.players())) {
             batch.forEach(job -> {
                 job.coldChecks = 0;
                 job.waitingReason = messages.text("deletion-nearby-player");
             });
-            return;
+            return false;
         }
-        var blockingHolder = chunkStorage.firstHolder(world, fencedArea);
+        var blockingHolder = chunkStorage.firstHolder(world, fence.holders());
         if (blockingHolder.isPresent()) {
-            String reason = messages.text("deletion-chunk-holder", blockingHolder.get().x(), blockingHolder.get().z());
+            String reason = holderReason(blockingHolder.get(), fence);
             batch.forEach(job -> {
                 job.coldChecks = 0;
                 job.waitingReason = reason;
             });
-            return;
+            return false;
         }
         boolean stable = true;
         for (Job job : batch) {
-            if (++job.coldChecks < 2) {
+            if (!suspended && ++job.coldChecks < 2) {
                 job.waitingReason = messages.text("deletion-cold-check");
                 stable = false;
             }
         }
         if (!stable) {
-            return;
+            return false;
         }
 
-        blockingHolder = chunkStorage.firstHolder(world, fencedArea);
+        blockingHolder = chunkStorage.firstHolder(world, fence.holders());
         if (blockingHolder.isPresent()) {
-            String reason = messages.text("deletion-chunk-holder", blockingHolder.get().x(), blockingHolder.get().z());
+            String reason = holderReason(blockingHolder.get(), fence);
             batch.forEach(job -> {
                 job.coldChecks = 0;
                 job.waitingReason = reason;
             });
-            return;
+            return false;
         }
 
         List<ChunkKey> keys = batch.stream().map(job -> new ChunkKey(job.world, job.x, job.z)).toList();
         ProtectionSnapshot protection;
+        long protectionStarted = System.nanoTime();
         try {
             protection = checkProtection(MaintenanceAction.DELETE_CHUNK, keys);
+            debugPhase("protection-check", protectionStarted, keys.size());
         } catch (RuntimeException failure) {
             batch.forEach(job -> fail(job, "Protection check unavailable: " + failure.getMessage()));
-            return;
+            return false;
         }
         if (protection.revision() != protectionChecks.revision() || stopping) {
             batch.forEach(job -> fail(job, "Protection changed before deletion"));
-            return;
+            return false;
         }
-        if (worldAccess.hasNearbyPlayer(world, fencedArea) || chunkStorage.firstHolder(world, fencedArea).isPresent()) {
-            batch.forEach(job -> {
-                job.coldChecks = 0;
-                job.waitingReason = messages.text("deletion-cold-check");
-            });
-            return;
-        }
-
         var mutationLease = chunkMutationCoordinator.tryAcquire(keys);
         if (mutationLease == null) {
-            batch.forEach(job -> {
-                job.coldChecks = 0;
-                job.waitingReason = messages.text("deletion-cold-check");
-            });
-            return;
+            deferBatch(batch, messages.text("deletion-lease-busy"));
+            return false;
         }
 
         try (mutationLease) {
             if (protection.revision() != protectionChecks.revision() || stopping) {
                 batch.forEach(job -> fail(job, "Protection changed before deletion"));
-                return;
+                return false;
             }
 
-            if (worldAccess.hasNearbyPlayer(world, fencedArea) || chunkStorage.firstHolder(world,
-                fencedArea).isPresent()) {
-                batch.forEach(job -> {
-                    job.coldChecks = 0;
-                    job.waitingReason = messages.text("deletion-cold-check");
-                });
-                return;
+            var inspection = worldAccess.inspectBatch(world, fence.players(),
+                batch.stream().map(job -> new ChunkCoordinate(job.x, job.z)).toList());
+            if (inspection.nearbyPlayer()) {
+                deferBatch(batch, messages.text("deletion-nearby-player"));
+                return false;
+            }
+            var leasedHolder = chunkStorage.firstHolder(world, fence.holders());
+            if (leasedHolder.isPresent()) {
+                deferBatch(batch, holderReason(leasedHolder.get(), fence));
+                return false;
             }
 
             List<Job> ready = new ArrayList<>();
+            Set<ChunkCoordinate> claimed = inspection.claimed();
             for (Job job : batch) {
-                if (protection.denied(new ChunkKey(job.world, job.x, job.z)) || hasClaim(world, job.x, job.z)) {
+                if (protection.denied(new ChunkKey(job.world, job.x, job.z))
+                    || claimed.contains(new ChunkCoordinate(job.x, job.z))) {
                     fail(job, "Chunk is protected by a land plugin");
                     continue;
                 }
@@ -659,31 +777,34 @@ public final class DeletionService {
                 }
             }
             if (ready.isEmpty()) {
-                return;
+                return false;
             }
 
             if (protection.revision() != protectionChecks.revision() || stopping) {
                 ready.forEach(job -> fail(job, "Protection changed before deletion"));
-                return;
+                return false;
             }
 
             List<UUID> readyIds = ready.stream().map(job -> job.id).toList();
             if (!persistRunning(ready)) {
-                return;
+                return false;
             }
             if (protection.revision() != protectionChecks.revision() || stopping) {
                 ready.forEach(job -> fail(job, "Protection changed before deletion"));
-                return;
+                return false;
             }
 
             try {
+                long deleteStarted = System.nanoTime();
                 long released = chunkStorage.deleteChunks(world, ready.stream()
                     .map(job -> new ChunkCoordinate(job.x,
                     job.z))
                     .toList()).join();
+                debugPhase("region-io", deleteStarted, ready.size());
                 if (stopping) {
-                    return;
+                    return false;
                 }
+                long bookkeepingStarted = System.nanoTime();
                 if (config.deletion.autoUnmarkAfterDelete) {
                     List<MarkedChunk> marked = ready.stream()
                         .map(job -> new MarkedChunk(job.world, job.x, job.z,
@@ -691,17 +812,22 @@ public final class DeletionService {
                         .toList();
                     markRegistry.unmarkAfterDeletion(marked);
                 }
-                repository.deleteDeletionJobs(readyIds);
+                if (config.deletion.resumeOnStartup) {
+                    repository.deleteDeletionJobs(readyIds);
+                }
                 for (Job job : ready) {
                     jobs.remove(job.id);
                 }
                 recordChunkDeletionProgress(ready.size(), released);
+                debugPhase("unmark-and-persist", bookkeepingStarted, ready.size());
+                return true;
             } catch (RuntimeException failure) {
                 DeletionFailurePolicy.rethrowFatalFailure(failure);
                 String reason = unwrap(failure).getMessage();
                 if (!stopping) {
                     ready.forEach(job -> fail(job, reason));
                 }
+                return false;
             }
         }
     }
@@ -732,7 +858,9 @@ public final class DeletionService {
                 if (regionHasResidence(world, region)) {
                     job.state = State.FAILED;
                     job.failure = "Region contains a protected claim";
-                    repository.updateDeletionJobState(job.id, State.FAILED.name());
+                    if (config.deletion.resumeOnStartup) {
+                        repository.updateDeletionJobState(job.id, State.FAILED.name());
+                    }
                     sendRequester(job, messages.deletion.protectedRegion.withPlaceholders(Components.placeholder("rx",
                         String.valueOf(region.x())), Components.placeholder("rz", String.valueOf(region.z()))));
                     return;
@@ -745,37 +873,43 @@ public final class DeletionService {
             maxZ = region.maxChunkZ();
         }
 
-        int generationPadding = chunkStorage.generationPadding();
-        int lockPadding = generationPadding + Math.max(0, config.deletion.playerSafetyPaddingChunks);
-        var fencedArea = new ChunkArea(minX - lockPadding, maxX + lockPadding, minZ - lockPadding, maxZ + lockPadding);
+        var fence = DeletionFence.around(minX, maxX, minZ, maxZ, chunkStorage.generationPadding(),
+            config.deletion.playerSafetyPaddingChunks);
         var mutationLease = chunkMutationCoordinator.tryAcquire(mutationTargets(job));
         if (mutationLease == null) {
             job.coldChecks = 0;
-            job.waitingReason = messages.text("deletion-cold-check");
+            job.waitingReason = messages.text("deletion-lease-busy");
             return;
         }
 
-        try (mutationLease) {
+        boolean suspendable = job.type != Type.EMPTY_REGION_PRUNE;
+        try (mutationLease; var outcome = suspendable
+            ? nearbyPlayerSuspender.acquire(world, job.id.toString(), fence)
+            : NearbyPlayerSuspender.Outcome.NOT_SUSPENDED) {
+            if (outcome.blocked()) {
+                job.coldChecks = 0;
+                job.waitingReason = outcome.blockedReason();
+                return;
+            }
             // Player state belongs to entity scheduler threads on Folia. Take conservative snapshots
             // there instead of inferring player presence by manipulating Moonrise's internal
             // scheduling lock from a plugin worker.
-            if (worldAccess.hasNearbyPlayer(world, fencedArea)) {
+            if (worldAccess.hasNearbyPlayer(world, fence.players())) {
                 job.coldChecks = 0;
                 job.waitingReason = messages.text("deletion-nearby-player");
                 return;
             }
 
-            var blockingHolder = chunkStorage.firstHolder(world, fencedArea);
+            var blockingHolder = chunkStorage.firstHolder(world, fence.holders());
             if (blockingHolder.isPresent()) {
                 job.coldChecks = 0;
-                job.waitingReason = messages.text("deletion-chunk-holder", blockingHolder.get().x(),
-                    blockingHolder.get().z());
+                job.waitingReason = holderReason(blockingHolder.get(), fence);
                 return;
             }
             // Require a stable cold observation across two ticker passes. This gives unload
             // serialization and task-queue tickets a full interval to disappear without creating a
             // ticket merely to inspect the target.
-            if (++job.coldChecks < 2) {
+            if (!outcome.suspended() && ++job.coldChecks < 2) {
                 job.waitingReason = messages.text("deletion-cold-check");
                 return;
             }
@@ -785,7 +919,7 @@ public final class DeletionService {
                 // Moonrise's region I/O queue is the cross-thread serialization boundary. Do not use
                 // Folia RegionScheduler here: both run() and execute() add a temporary ticket, which
                 // creates the exact holder that a cold check is trying to prove absent.
-                deletion = prepareDeletion(job, world, fencedArea);
+                deletion = prepareDeletion(job, world, fence);
                 if (deletion == null) {
                     return;
                 }
@@ -821,7 +955,9 @@ public final class DeletionService {
                         markRegistry.unmarkAfterDeletion(marked);
                     }
                 }
-                repository.deleteDeletionJob(job.id);
+                if (config.deletion.resumeOnStartup) {
+                    repository.deleteDeletionJob(job.id);
+                }
                 jobs.remove(job.id);
                 if (config.enableDebugLogs && !aggregateEmptyRegion) {
                     sendRequester(job, messages.deletion.done.withPlaceholders(Components.placeholder("job",
@@ -841,6 +977,32 @@ public final class DeletionService {
         }
     }
 
+    private String recheckBlocker(World world, DeletionFence fence) {
+        if (worldAccess.hasNearbyPlayer(world, fence.players())) {
+            return messages.text("deletion-nearby-player");
+        }
+        return chunkStorage.firstHolder(world, fence.holders()).map(holder -> holderReason(holder, fence)).orElse(null);
+    }
+
+    private void debugPhase(String phase, long startedNanos, int chunks) {
+        long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+        if (config.enableDebugLogs && millis >= 250L) {
+            Logging.logger().info("[Reset Log] slow phase " + phase + " took " + millis + " ms for " + chunks
+                + " chunks");
+        }
+    }
+
+    private void deferBatch(List<Job> batch, String reason) {
+        batch.forEach(job -> {
+            job.coldChecks = 0;
+            job.waitingReason = reason;
+        });
+    }
+
+    private String holderReason(ChunkCoordinate holder, DeletionFence fence) {
+        return messages.text("deletion-chunk-holder", holder.x(), holder.z(), fence.holderPadding());
+    }
+
     private List<ChunkKey> mutationTargets(Job job) {
         if (job.type == Type.CHUNK_DELETE) {
             return List.of(new ChunkKey(job.world, job.x, job.z));
@@ -855,16 +1017,15 @@ public final class DeletionService {
         return keys;
     }
 
-    private CompletableFuture<Long> prepareDeletion(Job job, World world, ChunkArea fencedArea) {
+    private CompletableFuture<Long> prepareDeletion(Job job, World world, DeletionFence fence) {
         if (job.state != State.WAITING_FOR_COLD || !jobs.containsKey(job.id)) {
             return null;
         }
 
-        var blockingHolder = chunkStorage.firstHolder(world, fencedArea);
+        var blockingHolder = chunkStorage.firstHolder(world, fence.holders());
         if (blockingHolder.isPresent()) {
             job.coldChecks = 0;
-            job.waitingReason = messages.text("deletion-chunk-holder", blockingHolder.get().x(),
-                blockingHolder.get().z());
+            job.waitingReason = holderReason(blockingHolder.get(), fence);
             return null;
         }
 
@@ -891,10 +1052,10 @@ public final class DeletionService {
                 fail(job, "Chunk or region is protected by a land plugin");
                 return null;
             }
-            if (worldAccess.hasNearbyPlayer(world, fencedArea) || chunkStorage.firstHolder(world,
-                fencedArea).isPresent()) {
+            String blocker = recheckBlocker(world, fence);
+            if (blocker != null) {
                 job.coldChecks = 0;
-                job.waitingReason = messages.text("deletion-cold-check");
+                job.waitingReason = blocker;
                 return null;
             }
             if (stopping) {
@@ -1010,7 +1171,7 @@ public final class DeletionService {
         String safeReason = reason == null || reason.isBlank() ? "Unknown failure" : reason;
         job.state = State.FAILED;
         job.failure = safeReason;
-        if (!stopping) {
+        if (!stopping && config.deletion.resumeOnStartup) {
             try {
                 repository.updateDeletionJobState(job.id, State.FAILED.name());
             } catch (RuntimeException failure) {
@@ -1072,19 +1233,61 @@ public final class DeletionService {
     }
 
     private synchronized void recordChunkDeletionProgress(int completed, long releasedBytes) {
-        for (var report : chunkProgress.record(completed, releasedBytes, config.deletion.progressReportChunks)) {
-            sendChunkDeletionProgress(report);
-        }
-        boolean finished = jobs.values()
+        long minGap = TimeUnit.SECONDS.toMillis(Math.max(0, config.deletion.progressReportIntervalSeconds));
+        var reports = chunkProgress.record(completed, releasedBytes, config.deletion.progressReportChunks, minGap,
+            System.currentTimeMillis());
+        reports.forEach(this::sendChunkDeletionProgress);
+        finishChunkProgressWhenIdle();
+    }
+
+    private synchronized void finishChunkProgressWhenIdle() {
+        boolean finished = openFeeds.isEmpty() && jobs.values()
             .stream()
             .noneMatch(job -> job.type == Type.CHUNK_DELETE
             && job.state != State.FAILED);
-        if (finished) {
-            var update = chunkProgress.finish();
-            update.reports().forEach(this::sendChunkDeletionProgress);
-            sendConsole(messages.deletion.bulkDone.withPlaceholders(Components.placeholder("count", String.valueOf(
-                update.total().count())), Components.placeholder("bytes", formatBytes(update.total().bytes()))));
+        if (!finished) {
+            return;
         }
+        var update = chunkProgress.finish();
+        if (update.total().count() == 0L) {
+            return;
+        }
+        update.reports().forEach(this::sendChunkDeletionProgress);
+        sendConsole(messages.deletion.bulkDone.withPlaceholders(Components.placeholder("count", String.valueOf(
+            update.total().count())), Components.placeholder("bytes", formatBytes(update.total().bytes()))));
+    }
+
+    /**
+     * Keeps the "all jobs complete" summary from firing between the batches of one streamed operation, when the queue
+     * is momentarily empty. The summary is sent once the last feed closes and the queue has drained.
+     */
+    public Feed openFeed() {
+        Feed feed = new Feed();
+        openFeeds.add(feed);
+        return feed;
+    }
+
+    public final class Feed implements AutoCloseable {
+
+        private volatile boolean cancelled;
+
+        private Feed() {
+        }
+
+        public boolean cancelled() {
+            return cancelled;
+        }
+
+        @Override
+        public void close() {
+            if (openFeeds.remove(this)) {
+                finishChunkProgressWhenIdle();
+            }
+        }
+    }
+
+    public int pendingJobCount() {
+        return (int) jobs.values().stream().filter(job -> job.state != State.FAILED).count();
     }
 
     private void sendChunkDeletionProgress(DeletionProgress.Amount report) {
@@ -1262,6 +1465,7 @@ public final class DeletionService {
         private volatile boolean       protectionChecked;
         private volatile int           coldChecks;
         private volatile long          lastCheckedAt;
+        private volatile long          observedPass;
         private final boolean          restored;
 
         private Job(UUID id, Type type, String world, int x, int z, Audience requester) {

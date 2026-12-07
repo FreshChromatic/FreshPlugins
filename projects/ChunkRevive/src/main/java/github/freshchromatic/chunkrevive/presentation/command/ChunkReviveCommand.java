@@ -103,7 +103,7 @@ public final class ChunkReviveCommand {
             () -> markRegistry.getLandProtection().disabledProviders());
         this.tuningCommands =new TuningCommands(plugin, markRegistry, scanner, confirmationManager, messages);
         this.statusCommands = new StatusCommands(plugin, markRegistry, structureRegistry, scanner, deletionService,
-            messages);
+            chunkScanService, messages);
         this.adminCommands = new AdminCommands(plugin, markRegistry, scanner, deletionService, messages,
             deletionCancellation);
         this.maintenanceCommands = new ResetCommands(plugin, deletionService, confirmationManager,

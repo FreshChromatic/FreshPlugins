@@ -26,6 +26,12 @@ public interface MarkStore {
 
     MarkCounts counts();
 
+    /** Counts every stored mark per anvil region; the structure group of the results is always null. */
+    List<MarkRegionCount> regionCounts();
+
+    /** Counts only the stored marks that belong to a structure group, per anvil region and group. */
+    List<MarkRegionCount> structureRegionCounts();
+
     long countForWorld(String world);
 
     void deleteAllForWorld(String world);

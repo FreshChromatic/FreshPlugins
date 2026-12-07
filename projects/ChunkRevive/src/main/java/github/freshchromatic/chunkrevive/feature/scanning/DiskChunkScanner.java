@@ -12,6 +12,7 @@ import github.freshchromatic.chunkrevive.integration.protection.LandProtection;
 import github.freshchromatic.chunkrevive.integration.protection.ProtectionChecks;
 import github.freshchromatic.chunkrevive.nms.BiomeMatchMode;
 import github.freshchromatic.chunkrevive.nms.ChunkCoordinate;
+import github.freshchromatic.chunkrevive.nms.ChunkSkipFilter;
 import github.freshchromatic.chunkrevive.nms.ChunkStage;
 import github.freshchromatic.chunkrevive.nms.NmsPlatformLoader;
 import github.freshchromatic.chunkrevive.nms.WorldScanGateway;
@@ -36,10 +37,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.Set;
 import java.util.UUID;
 
@@ -290,7 +293,7 @@ public final class DiskChunkScanner {
                 }
             }
         } finally {
-            pool.shutdown();
+            pool.shutdownNow();
         }
 
         return new ScanResult(state.regionsScanned.get(), state.regionsTotal, state.chunksFound.get(),
@@ -307,7 +310,7 @@ public final class DiskChunkScanner {
         long now = System.currentTimeMillis();
         try (var disk = worldScan.openDiskSession(world)) {
             var scanned = disk.scanRegion(region.x(), region.z(), scan.minStatus(), config.structure.refresh::isTracked,
-                state.cancelled::get);
+                alreadyMarked(world, region, area, state), state.cancelled::get);
             state.chunksFailedToRead.addAndGet(scanned.failedReads());
             for (var stored : scanned.chunks()) {
                 if (state.cancelled.get()) {
@@ -388,9 +391,54 @@ public final class DiskChunkScanner {
         }
     }
 
-    private record MarkOutcome(List<MarkedChunk> eligible, boolean cancelled) {}
+    private static long chunkKey(int chunkX, int chunkZ) {
+        return ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
+    }
+
+    private ChunkSkipFilter alreadyMarked(World world, AnvilRegionPos region, ScanArea area, ScanState state) {
+        Set<Long> marked = markRegistry.findInArea(world.getName(), region.minChunkX(), region.maxChunkX(),
+            region.minChunkZ(), region.maxChunkZ())
+            .stream()
+            .map(chunk -> chunkKey(chunk.cx(), chunk.cz()))
+            .collect(Collectors.toSet());
+        if (marked.isEmpty()) {
+            return ChunkSkipFilter.NONE;
+        }
+        return (chunkX, chunkZ) -> {
+            if (area != null && !area.containsChunk(chunkX, chunkZ) || !marked.contains(chunkKey(chunkX,
+                chunkZ))) {
+                return false;
+            }
+            state.chunksFound.incrementAndGet();
+            state.chunksSkippedExisting.incrementAndGet();
+            return true;
+        };
+    }
+
+    private record MarkOutcome(List<MarkedChunk> eligible, boolean cancelled, boolean protectionChanged) {
+
+        static MarkOutcome eligible(List<MarkedChunk> eligible) {
+            return new MarkOutcome(eligible, false, false);
+        }
+
+        static MarkOutcome cancelledScan() {
+            return new MarkOutcome(List.of(), true, false);
+        }
+
+        static MarkOutcome staleProtection() {
+            return new MarkOutcome(List.of(), false, true);
+        }
+    }
 
     private MarkOutcome markExternalUnclaimed(List<MarkedChunk> chunks, AtomicBoolean cancelled) {
+        MarkOutcome outcome;
+        do {
+            outcome = checkExternalOnce(chunks, cancelled);
+        } while (outcome.protectionChanged() && !cancelled.get());
+        return outcome.protectionChanged() ? MarkOutcome.cancelledScan() : outcome;
+    }
+
+    private MarkOutcome checkExternalOnce(List<MarkedChunk> chunks, AtomicBoolean cancelled) {
         var result = new CompletableFuture<MarkOutcome>();
         var keys = chunks.stream().map(chunk -> new ChunkKey(chunk.world(), chunk.cx(), chunk.cz())).toList();
         try {
@@ -408,11 +456,15 @@ public final class DiskChunkScanner {
                                             return;
                                         }
                                         if (cancelled.get()) {
-                                            result.complete(new MarkOutcome(List.of(), true));
+                                            result.complete(MarkOutcome.cancelledScan());
                                             return;
                                         }
-                                        if (decision == null || revision != protectionChecks.revision()) {
-                                            throw new IllegalStateException("Protection changed during scan");
+                                        if (decision == null) {
+                                            throw new IllegalStateException("Protection check returned no decision");
+                                        }
+                                        if (revision != protectionChecks.revision()) {
+                                            result.complete(MarkOutcome.staleProtection());
+                                            return;
                                         }
                                         var eligible = chunks.stream()
                                             .filter(
@@ -420,7 +472,7 @@ public final class DiskChunkScanner {
                                                 chunk.cx(), chunk.cz()),
                                                 ProtectionDecision.ABSTAIN) != ProtectionDecision.DENY)
                                             .toList();
-                                        result.complete(new MarkOutcome(eligible, false));
+                                        result.complete(MarkOutcome.eligible(eligible));
                                     } catch (Throwable error) {
                                         result.completeExceptionally(error);
                                     }
@@ -440,7 +492,13 @@ public final class DiskChunkScanner {
             if (failure instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            throw new IllegalStateException("External protection check failed during scan", failure);
+            Throwable root = failure;
+            while (root.getCause() != null) {
+                root = root.getCause();
+            }
+            String reason = root instanceof TimeoutException ? "timed out after 5 seconds"
+                : root.getMessage() != null ? root.getMessage() : root.getClass().getSimpleName();
+            throw new IllegalStateException("External protection check failed during scan: " + reason, failure);
         }
     }
 

@@ -36,6 +36,7 @@ regen:
         已被設定禁止此操作（worlds 名單）。
 deletion:
     queued: <#7A7A7A>[<#0094D5>ChunkRevive<#7A7A7A>] <#0094D5>已建立工作 <#FBFF8B><job><#0094D5>；目標變冷後會自動執行。
+    players-suspended: <#7A7A7A>[<#0094D5>ChunkRevive<#7A7A7A>] <#0094D5>你的周圍區塊正在重置，你被暫時移出世界 <#FBFF8B><seconds><#0094D5> 秒。
     bulk-queued: <#7A7A7A>[<#0094D5>ChunkRevive<#7A7A7A>] <#0094D5>已建立 <#FBFF8B><count><#0094D5>
         個區塊刪除工作；各目標變冷後會依序執行。
     bulk-confirm-required: <#7A7A7A>[<#0094D5>ChunkRevive<#7A7A7A>] <#FFAA00>即將排程刪除
@@ -403,8 +404,12 @@ text:
     structure-reset-all-confirm: 即將重設所有結構的保護狀態與刷新計時器，請輸入「/cr struct resetall --confirm」確認。
     structure-id-invalid: 無效的結構群組 ID。
     deletion-nearby-player: 附近仍有玩家
-    deletion-chunk-holder: 仍有 ChunkHolder %s,%s
+    deletion-suspend-timeout: 暫離的玩家未能在時限內讓區塊卸載，稍後重試
+    deletion-suspend-failed: 無法暫離附近玩家：%s
+    deletion-suspend-backoff: 附近有玩家；暫離失敗後暫停再次嘗試
+    deletion-chunk-holder: 仍有 ChunkHolder %s,%s（檢查範圍 %s 個區塊）
     deletion-cold-check: 冷區域確認 1/2
+    deletion-lease-busy: 其他區塊操作正在使用這些區塊，稍後重試
     deletion-started: 開始處理
     deletion-completed: 處理完成
     deletion-restart-cold-check: 重啟後重新確認冷區域
@@ -431,6 +436,10 @@ text:
     reset-regen-busy: 批量再生已在進行中，未建立新的再生工作。
     reset-plan-confirm: 重置計畫：刪除 %s 個完整 Region、刪除 %s 個區塊、重新生成 %s 個區塊。請於 %s 秒內輸入「%s」確認。
     reset-plan-confirm-target: 重置目標：%s。計畫：刪除 %s 個完整 Region、刪除 %s 個區塊、重新生成 %s 個區塊。請於 %s 秒內輸入「%s」確認。
+    reset-stream-confirm: 重置計畫：將依設定的重置策略分批處理 %s 個已標記區塊（涵蓋 %s 個 Region）。請於 %s 秒內輸入「%s」確認。
+    reset-stream-started: 已開始分批處理 %s 個已標記區塊（涵蓋 %s 個 Region）。
+    reset-stream-busy: 另一個分批刪除或重置仍在進行中，未建立新的工作。
+    in-memory-limit-exceeded: 此操作必須把所有已標記區塊載入記憶體，但數量超過 %s。請改用會分批處理的 /cr reset all 或 /cr delete marked。
     reset-target-biome: 生態域 %s
     reset-target-structure: 結構 %s
     status-regen-title: 批量再生狀態
@@ -469,6 +478,8 @@ text:
     status-players: 線上玩家人數 (Players)
     status-database: 資料庫類型 (Database Type)
     status-marked-chunks: 已標記區塊數量 (Marked Chunks)
+    reset-planning: 正在計算受影響的區域，資料量大時可能需要一些時間…
+    status-claimed-skipped: 因領地跳過的區塊數 (最近一次掃描)
     status-marked-structures: 已標記結構數量 (Marked Structures)
     status-version: 伺服器版本 (Version)
     status-os: 作業系統

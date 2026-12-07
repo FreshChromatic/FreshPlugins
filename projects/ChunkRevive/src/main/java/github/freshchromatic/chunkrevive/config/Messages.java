@@ -105,8 +105,12 @@ public final class Messages implements Config {
             "You are about to reset the protection status and refresh timers of all structures. Enter /cr struct resetall --confirm to confirm.");
         values.put("structure-id-invalid", "Invalid structure group ID.");
         values.put("deletion-nearby-player", "Players are still nearby");
-        values.put("deletion-chunk-holder", "ChunkHolder %s,%s still exists");
+        values.put("deletion-suspend-timeout", "Suspended players did not clear the chunks in time; retrying later");
+        values.put("deletion-suspend-failed", "Could not suspend nearby players: %s");
+        values.put("deletion-suspend-backoff", "Players are nearby; suspension is paused after a failed attempt");
+        values.put("deletion-chunk-holder", "ChunkHolder %s,%s still exists (checking within %s chunks)");
         values.put("deletion-cold-check", "Cold-area check 1/2");
+        values.put("deletion-lease-busy", "Another chunk operation holds these chunks; retrying");
         values.put("deletion-persistence-unavailable", "Waiting for deletion job storage");
         values.put("deletion-started", "Processing started");
         values.put("deletion-completed", "Processing completed");
@@ -142,6 +146,12 @@ public final class Messages implements Config {
             "Reset plan — delete %1$s complete regions, delete %2$s chunks, regenerate %3$s chunks. Enter \"%5$s\" within %4$s seconds to confirm.");
         values.put("reset-plan-confirm-target",
             "Reset target: %1$s. Plan — delete %2$s complete regions, delete %3$s chunks, regenerate %4$s chunks. Enter \"%6$s\" within %5$s seconds to confirm.");
+        values.put("reset-stream-confirm",
+            "Reset plan — %1$s marked chunks in %2$s regions will be processed in batches using the configured reset strategy. Enter \"%4$s\" within %3$s seconds to confirm.");
+        values.put("reset-stream-started", "Processing %1$s marked chunks in %2$s regions in batches.");
+        values.put("reset-stream-busy", "Another batched delete or reset is still running; nothing was started.");
+        values.put("in-memory-limit-exceeded",
+            "This operation must hold every marked chunk in memory, but there are more than %1$s. Use /cr reset all or /cr delete marked, which process marks in batches.");
         values.put("reset-target-biome", "biome %s");
         values.put("reset-target-structure", "structure %s");
         values.put("status-regen-title", "Batch Regeneration Status");
@@ -182,6 +192,8 @@ public final class Messages implements Config {
         values.put("status-cpu", "System CPU Usage");
         values.put("status-uptime-label", "JVM Uptime");
         values.put("status-database", "Database Type");
+        values.put("reset-planning", "Calculating the affected regions; this can take a while on large databases.");
+        values.put("status-claimed-skipped","Claimed Chunks Skipped (last scans)");
         values.put("status-marked-structures", "Marked Structures");
         values.put("status-version", "Server Version");
         values.put("status-os", "Operating System");
@@ -495,6 +507,9 @@ public final class Messages implements Config {
 
         public ComponentMessage queued                     = new ComponentMessage(
             "<#7A7A7A>[<#0094D5>ChunkRevive<#7A7A7A>] <#0094D5>Created job <#FBFF8B><job><#0094D5>; it will run automatically after the target becomes cold.");
+        @Setting("players-suspended")
+        public ComponentMessage playersSuspended           = new ComponentMessage(
+            "<#7A7A7A>[<#0094D5>ChunkRevive<#7A7A7A>] <#0094D5>You were briefly removed from the world for <#FBFF8B><seconds><#0094D5> seconds while chunks around you were reset.");
         @Setting("bulk-queued")
         public ComponentMessage bulkQueued                 = new ComponentMessage(
             "<#7A7A7A>[<#0094D5>ChunkRevive<#7A7A7A>] <#0094D5>Created <#FBFF8B><count><#0094D5> chunk-deletion jobs; each will run in sequence after its target becomes cold.");

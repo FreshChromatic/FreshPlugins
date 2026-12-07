@@ -6,6 +6,7 @@ import github.freshchromatic.chunkrevive.config.Messages;
 import github.freshchromatic.chunkrevive.feature.marking.MarkRegistry;
 import github.freshchromatic.chunkrevive.feature.regeneration.NmsTerrainGenerator;
 import github.freshchromatic.chunkrevive.feature.reset.DeletionService;
+import github.freshchromatic.chunkrevive.feature.scanning.ChunkScanService;
 import github.freshchromatic.chunkrevive.feature.scanning.DiskChunkScanner;
 import github.freshchromatic.chunkrevive.feature.structure.StructureGroup;
 import github.freshchromatic.chunkrevive.feature.structure.StructureRegistry;
@@ -32,11 +33,13 @@ public final class StatusCommands {
     private final StructureRegistry       structureRegistry;
     private final DiskChunkScanner        scanner;
     private final DeletionService         deletionService;
+    private final ChunkScanService        chunkScanService;
     private Messages                      messages;
 
     public StatusCommands(ChunkRevivePlugin plugin, MarkRegistry markRegistry, StructureRegistry structureRegistry,
-        DiskChunkScanner scanner, DeletionService deletionService,
+        DiskChunkScanner scanner, DeletionService deletionService, ChunkScanService chunkScanService,
         Messages messages) {
+        this.chunkScanService = chunkScanService;
         this.plugin = plugin;
         this.markRegistry = markRegistry;
         this.structureRegistry = structureRegistry;
@@ -245,16 +248,19 @@ public final class StatusCommands {
         int onlinePlayers = Bukkit.getOnlinePlayers().size();
         String bukkitVersion = Bukkit.getVersion();
 
-        CompletableFuture.supplyAsync(markRegistry::counts).whenComplete((markCounts, failure) -> {
+        var markCountsFuture = CompletableFuture.supplyAsync(markRegistry::counts);
+        var claimedSkippedFuture = CompletableFuture.supplyAsync(chunkScanService::claimedChunksSkipped);
+        markCountsFuture.thenCombine(claimedSkippedFuture, (markCounts, claimedSkipped) -> {
+            return new ServerMetrics(processors, maxMemory, totalMemory, usedMemory, jvmThreads, activeThreads,
+                activeGenThreads, resolvedParallelism, confParallelism, cpuLoadStr, uptimeStr, dbType,
+                markCounts.total(), markCounts.independent(), markCounts.structure(), claimedSkipped,
+                totalStructures, blockedStructures);
+        }).whenComplete((metrics, failure) -> {
             if (failure != null) {
                 Logging.logger().severe("Could not gather ChunkRevive server status.", failure);
                 CommandMessageRouter.send(plugin, sender, Component.text(messages.text("status-unavailable")));
                 return;
             }
-            var metrics = new ServerMetrics(processors, maxMemory, totalMemory, usedMemory, jvmThreads, activeThreads,
-                activeGenThreads, resolvedParallelism, confParallelism, cpuLoadStr, uptimeStr, dbType,
-                markCounts.total(), markCounts.independent(), markCounts.structure(), totalStructures,
-                blockedStructures);
             CommandMessageRouter.sendAll(plugin, sender, serverStatusLines(metrics, onlinePlayers, bukkitVersion));
         });
     }
@@ -276,6 +282,7 @@ public final class StatusCommands {
         lines.add(statusLine("status-database", Component.text(metrics.dbType())));
         lines.add(statusLine("status-marked-chunks", Component.text(messages.text("status-marked-chunks-value",
             metrics.totalMarkedChunks(), metrics.independentChunks(), metrics.structureChunks()))));
+        lines.add(statusLine("status-claimed-skipped", Component.text(metrics.claimedSkippedChunks())));
         lines.add(statusLine("status-marked-structures", Component.text(messages.text("status-marked-structures-value",
             metrics.totalStructures(), metrics.blockedStructures()))));
         lines.add(statusLine("status-version", Component.text(bukkitVersion)));
@@ -294,6 +301,6 @@ public final class StatusCommands {
     private record ServerMetrics(int processors, long maxMemory, long totalMemory, long usedMemory, int jvmThreads,
         int activeThreads, int activeGenThreads, int resolvedParallelism, String confParallelism, String cpuLoad,
         String uptime, String dbType, long totalMarkedChunks, long independentChunks, long structureChunks,
-        int totalStructures, long blockedStructures) {}
+        long claimedSkippedChunks, int totalStructures, long blockedStructures) {}
 
 }

@@ -8,6 +8,7 @@ import github.freshchromatic.chunkrevive.nms.BiomeMatchMode;
 import github.freshchromatic.chunkrevive.nms.BiomeSampler;
 import github.freshchromatic.chunkrevive.nms.BlockBounds;
 import github.freshchromatic.chunkrevive.nms.ChunkCoordinate;
+import github.freshchromatic.chunkrevive.nms.ChunkSkipFilter;
 import github.freshchromatic.chunkrevive.nms.ChunkStage;
 import github.freshchromatic.chunkrevive.nms.DiskChunkSession;
 import github.freshchromatic.chunkrevive.nms.HeightmapKind;
@@ -153,7 +154,7 @@ public final class V26_2WorldScanGateway implements WorldScanGateway {
 
         @Override
         public RegionScanResult scanRegion(int regionX, int regionZ, ChunkStage minimumStage,
-            Predicate<String> structureFilter, BooleanSupplier cancelled) throws IOException {
+            Predicate<String> structureFilter, ChunkSkipFilter skip, BooleanSupplier cancelled) throws IOException {
             return onRegionIo(regionX << 5, regionZ << 5, () -> {
                 List<StoredChunk> chunks = new ArrayList<>();
                 int failures = 0;
@@ -164,6 +165,9 @@ public final class V26_2WorldScanGateway implements WorldScanGateway {
                             return new RegionScanResult(chunks, failures);
                         }
                         int cx = regionX * 32 + dx, cz = regionZ * 32 + dz;
+                        if (skip.skips(cx, cz)) {
+                            continue;
+                        }
                         CompoundTag nbt;
                         try {
                             nbt = storage.read(new ChunkPos(cx, cz));
