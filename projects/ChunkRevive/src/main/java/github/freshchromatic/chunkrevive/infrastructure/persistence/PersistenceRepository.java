@@ -19,6 +19,8 @@ import github.freshchromatic.freshlib.util.Logging;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -295,6 +297,86 @@ public final class PersistenceRepository implements MarkStore, StructureStore, D
             } catch (SQLException e) {
                 throw new IllegalStateException("Failed to delete marks and groups for world " + world, e);
             }
+        }
+    }
+
+    public boolean supportsCompaction() {
+        return !mysql;
+    }
+
+    public StorageStats storageStats() {
+        requireCompactionSupport();
+        synchronized (connectionLock) {
+            connectionLock.ensureOpen();
+            try (var statement = db.getConnection().createStatement()) {
+                return readStorageStats(statement);
+            } catch (SQLException e) {
+                throw new IllegalStateException("Failed to read database storage statistics", e);
+            }
+        }
+    }
+
+    /**
+     * Rewrites the SQLite file so pages freed by bulk deletes are returned to the filesystem. VACUUM holds the
+     * database exclusively and needs free disk space roughly equal to the database size.
+     */
+    public CompactionResult compact() {
+        requireCompactionSupport();
+        synchronized (connectionLock) {
+            connectionLock.ensureOpen();
+            try (var statement = db.getConnection().createStatement()) {
+                var before = readStorageStats(statement);
+                statement.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+                statement.execute("VACUUM");
+                statement.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+                return new CompactionResult(before, readStorageStats(statement).fileBytes());
+            } catch (SQLException e) {
+                throw new IllegalStateException("Failed to compact the database", e);
+            }
+        }
+    }
+
+    private void requireCompactionSupport() {
+        if (!supportsCompaction()) {
+            throw new UnsupportedOperationException("Compaction is only supported for SQLite databases");
+        }
+    }
+
+    private StorageStats readStorageStats(Statement statement) throws SQLException {
+        long pageSize = singleLong(statement, "PRAGMA page_size");
+        return new StorageStats(singleLong(statement, "PRAGMA page_count") * pageSize,
+            singleLong(statement, "PRAGMA freelist_count") * pageSize, objectSizes(statement));
+    }
+
+    private long singleLong(Statement statement, String pragma) throws SQLException {
+        try (ResultSet result = statement.executeQuery(pragma)) {
+            result.next();
+            return result.getLong(1);
+        }
+    }
+
+    /** Per table and index sizes; empty when this SQLite build lacks the dbstat virtual table. */
+    private List<ObjectSize> objectSizes(Statement statement) {
+        try (ResultSet result = statement.executeQuery(
+            "SELECT name, SUM(pgsize) AS bytes FROM dbstat GROUP BY name ORDER BY bytes DESC")) {
+            var sizes = new ArrayList<ObjectSize>();
+            while (result.next()) {
+                sizes.add(new ObjectSize(result.getString(1), result.getLong(2)));
+            }
+            return List.copyOf(sizes);
+        } catch (SQLException e) {
+            return List.of();
+        }
+    }
+
+    public record ObjectSize(String name, long bytes) {}
+
+    public record StorageStats(long fileBytes, long freeBytes, List<ObjectSize> objects) {}
+
+    public record CompactionResult(StorageStats before, long bytesAfter) {
+
+        public long bytesReclaimed() {
+            return Math.max(0, before.fileBytes() - bytesAfter);
         }
     }
 

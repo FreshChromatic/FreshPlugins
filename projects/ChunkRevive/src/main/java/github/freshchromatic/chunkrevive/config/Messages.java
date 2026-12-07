@@ -199,6 +199,17 @@ public final class Messages implements Config {
         values.put("status-os", "Operating System");
         values.put("status-memory-value", "%s MB / %s MB (max %s MB)");
         values.put("status-marked-structures-value", "%s (manually protected/blocked: %s)");
+        values.put("database-compact-unsupported", "Compaction is only available for SQLite databases.");
+        values.put("database-compact-confirm",
+            "Compaction locks the database until it finishes and needs free disk space about equal to its size. "
+                + "Run \"/cr database compact --confirm\" within %s seconds to continue.");
+        values.put("database-compact-no-pending", "No pending compaction. Run /cr database compact first.");
+        values.put("database-compact-running", "A database compaction is already running.");
+        values.put("database-compact-started", "Compacting the database; this can take several minutes.");
+        values.put("database-compact-done", "Database compacted: %s MB -> %s MB (reclaimed %s MB).");
+        values.put("database-compact-free", "Unused space before compaction: %s MB. Largest tables and indexes:");
+        values.put("database-compact-object", "  %s: %s MB");
+        values.put("database-compact-failed", "Database compaction failed; check server logs.");
         return values;
     }
 
@@ -827,6 +838,11 @@ public final class Messages implements Config {
         public String resetAllStructuresConfirm = "Confirm resetting all marked structures according to reset-strategy";
         @Setting("reset-all-all-confirm")
         public String resetAllAllConfirm        = "Confirm resetting all marked chunks and structures according to reset-strategy";
+
+        @Setting("database-compact")
+        public String databaseCompact        = "Shrink the SQLite database file by reclaiming space freed by bulk deletes";
+        @Setting("database-compact-confirm")
+        public String databaseCompactConfirm = "Confirm compacting the SQLite database";
 
         @Setting("delete-chunk-here")
         public String deleteChunkHere   = "Delete terrain, entities, and POI data from the current chunk after it unloads";

@@ -479,6 +479,15 @@ text:
     status-database: 資料庫類型 (Database Type)
     status-marked-chunks: 已標記區塊數量 (Marked Chunks)
     reset-planning: 正在計算受影響的區域，資料量大時可能需要一些時間…
+    database-compact-unsupported: 只有 SQLite 資料庫支援壓縮。
+    database-compact-confirm: 壓縮期間資料庫會被鎖定，且需要與資料庫大小相近的可用磁碟空間。請在 %s 秒內輸入 "/cr database compact --confirm" 以繼續。
+    database-compact-no-pending: 沒有待確認的壓縮。請先執行 /cr database compact。
+    database-compact-running: 資料庫壓縮正在進行中。
+    database-compact-started: 正在壓縮資料庫，可能需要數分鐘。
+    database-compact-done: '資料庫已壓縮：%s MB -> %s MB (釋放 %s MB)。'
+    database-compact-free: '壓縮前未使用的空間：%s MB。占用最大的資料表與索引：'
+    database-compact-object: '  %s: %s MB'
+    database-compact-failed: 資料庫壓縮失敗，請查看伺服器日誌。
     status-claimed-skipped: 因領地跳過的區塊數 (最近一次掃描)
     status-marked-structures: 已標記結構數量 (Marked Structures)
     status-version: 伺服器版本 (Version)

@@ -12,6 +12,7 @@ import github.freshchromatic.chunkrevive.feature.reset.DeletionService;
 import github.freshchromatic.chunkrevive.feature.scanning.DiskChunkScanner;
 import github.freshchromatic.chunkrevive.feature.structure.StructureRegistry;
 import github.freshchromatic.chunkrevive.config.WorldAccessPolicy;
+import github.freshchromatic.chunkrevive.infrastructure.persistence.CompactionService;
 import github.freshchromatic.freshlib.command.Commander;
 import github.freshchromatic.freshlib.command.FreshLibCommander;
 import github.freshchromatic.freshlib.command.PlayerCommander;
@@ -63,6 +64,7 @@ public final class ChunkReviveCommand {
     private final ResetCommands             maintenanceCommands;
     private final RegionPruneCommands       regionPruneCommands;
     private final AdminCommands             adminCommands;
+    private final DatabaseCommands          databaseCommands;
     private final CommandManager<Commander> commandManager;
     private final MinecraftHelp<Commander>  minecraftHelp;
 
@@ -76,21 +78,13 @@ public final class ChunkReviveCommand {
         this.maintenanceCommands.setMessages(messages);
         this.regionPruneCommands.setMessages(messages);
         this.adminCommands.setMessages(messages);
+        this.databaseCommands.setMessages(messages);
     }
 
     public ChunkReviveCommand(ChunkRevivePlugin plugin, MarkRegistry markRegistry, Messages messages,
         StructureRegistry structureRegistry, WorldAccessPolicy worldAccessPolicy, DiskChunkScanner scanner,
         DeletionService deletionService, MarkService markService, ChunkScanService chunkScanService,
-        ResetService resetService, StructureService structureService) {
-        this(plugin, markRegistry, messages, structureRegistry, worldAccessPolicy, scanner, deletionService,
-            markService, chunkScanService, resetService, structureService, ignored -> {
-            });
-    }
-
-    public ChunkReviveCommand(ChunkRevivePlugin plugin, MarkRegistry markRegistry, Messages messages,
-        StructureRegistry structureRegistry, WorldAccessPolicy worldAccessPolicy, DiskChunkScanner scanner,
-        DeletionService deletionService, MarkService markService, ChunkScanService chunkScanService,
-        ResetService resetService, StructureService structureService,
+        ResetService resetService, StructureService structureService, CompactionService compaction,
         Consumer<List<DeletionService.CancelledDeletionJob>> deletionCancellation) {
         this.plugin = plugin;
         this.markRegistry = markRegistry;
@@ -104,6 +98,7 @@ public final class ChunkReviveCommand {
         this.tuningCommands =new TuningCommands(plugin, markRegistry, scanner, confirmationManager, messages);
         this.statusCommands = new StatusCommands(plugin, markRegistry, structureRegistry, scanner, deletionService,
             chunkScanService, messages);
+        this.databaseCommands = new DatabaseCommands(plugin, compaction, confirmationManager, messages);
         this.adminCommands = new AdminCommands(plugin, markRegistry, scanner, deletionService, messages,
             deletionCancellation);
         this.maintenanceCommands = new ResetCommands(plugin, deletionService, confirmationManager,
@@ -539,6 +534,12 @@ public final class ChunkReviveCommand {
         commandManager.command(root.literal("prune")
             .permission("chunkrevive.admin")
             .handler(ctx -> minecraftHelp.queryCommands("cr prune ", ctx.sender())));
+        var pruneEmptyAllNode = root.literal("prune").literal("empty").literal("all").permission("chunkrevive.admin");
+        commandManager.command(pruneEmptyAllNode.commandDescription(Description.of(messages.descriptions.pruneEmpty))
+            .handler(ctx -> regionPruneCommands.pruneEmptyAll(ctx, false)));
+        commandManager.command(pruneEmptyAllNode.literal("--confirm")
+            .commandDescription(Description.of(messages.descriptions.pruneEmpty))
+            .handler(ctx -> regionPruneCommands.pruneEmptyAll(ctx, true)));
         var pruneEmptyNode = root.literal("prune")
             .literal("empty")
             .permission("chunkrevive.admin")
@@ -589,6 +590,13 @@ public final class ChunkReviveCommand {
             .literal("--confirm")
             .commandDescription(Description.of(messages.descriptions.pruneRegionAll))
             .handler(ctx -> regionPruneCommands.pruneRegionAll(ctx, true)));
+
+        var databaseCompactNode = root.literal("database").literal("compact").permission("chunkrevive.admin");
+        commandManager.command(databaseCompactNode.commandDescription(Description.of(
+            messages.descriptions.databaseCompact)).handler(ctx -> databaseCommands.compact(ctx, false)));
+        commandManager.command(databaseCompactNode.literal("--confirm")
+            .commandDescription(Description.of(messages.descriptions.databaseCompactConfirm))
+            .handler(ctx -> databaseCommands.compact(ctx, true)));
 
         // /cr status
         commandManager.command(root.literal("status")

@@ -20,6 +20,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Random;
 import java.util.List;
 import github.freshchromatic.chunkrevive.nms.EmptyRegionInfo;
+import github.freshchromatic.chunkrevive.nms.EmptyRegionScanner;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -92,7 +93,7 @@ final class OnlineRegionTruncationTest {
         liveHeader[3] = 2;
         Files.write(terrain.resolve("r.4.5.mca"), liveHeader);
 
-        List<EmptyRegionInfo> result = V26_3ChunkStorageGateway.scanEmptyRegionFolders(directory);
+        List<EmptyRegionInfo> result = EmptyRegionScanner.scan(directory);
 
         assertEquals(List.of(new EmptyRegionInfo(2, -3, 12 * 1024L)), result);
     }

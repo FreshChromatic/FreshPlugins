@@ -285,6 +285,12 @@ public final class PluginConfig implements Config {
             @Comment("Maximum megabytes of the SQLite file mapped into memory for reads. 0 disables memory mapping. "
                 + "Applied when the plugin starts.")
             public int mmapMegabytes = 1024;
+
+            @Setting("auto-compact-min-free-megabytes")
+            @Comment("After a bulk deletion finishes, the SQLite file is compacted automatically when at least this "
+                + "many megabytes of it are unused. Compaction locks the database for a few seconds. "
+                + "0 disables automatic compaction; /cr database compact still works.")
+            public int autoCompactMinFreeMegabytes = 256;
         }
 
         @ConfigSerializable

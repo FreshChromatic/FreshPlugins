@@ -123,6 +123,8 @@ public final class DeletionService {
     private volatile PluginConfig config;
     private volatile Messages     messages;
     private volatile boolean      stopping;
+    private volatile Runnable     bulkDeletionFinished = () -> {
+    };
     private ScheduledTask         ticker;
     private boolean               persistentJobsLoaded;
 
@@ -569,7 +571,7 @@ public final class DeletionService {
                 next.observedPass = pass;
                 tasks.add(() -> {
                     tryRun(next);
-                    return false;
+                    return !jobs.containsKey(next.id);
                 });
             }
         }
@@ -1255,6 +1257,11 @@ public final class DeletionService {
         update.reports().forEach(this::sendChunkDeletionProgress);
         sendConsole(messages.deletion.bulkDone.withPlaceholders(Components.placeholder("count", String.valueOf(
             update.total().count())), Components.placeholder("bytes", formatBytes(update.total().bytes()))));
+        bulkDeletionFinished.run();
+    }
+
+    public void onBulkDeletionFinished(Runnable listener) {
+        this.bulkDeletionFinished = listener;
     }
 
     /**

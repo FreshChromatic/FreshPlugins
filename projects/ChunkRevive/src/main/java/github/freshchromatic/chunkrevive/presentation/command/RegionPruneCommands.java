@@ -15,10 +15,12 @@ import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.incendo.cloud.context.CommandContext;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
@@ -40,6 +42,17 @@ final class RegionPruneCommands {
             regions = List.copyOf(regions);
         }
     }
+
+    private record AllEmptyRegionSelection(Map<String, List<EmptyRegionInfo>> regionsByWorld) {
+
+        private AllEmptyRegionSelection {
+            regionsByWorld = regionsByWorld.entrySet()
+                .stream()
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
+        }
+    }
+
+    private static final String ALL_WORLDS = "all";
 
     private final ChunkRevivePlugin   plugin;
     private final MarkRegistry        markRegistry;
@@ -179,14 +192,7 @@ final class RegionPruneCommands {
             Components.placeholder("world", worldName)));
         deletionService.scanEmptyRegions(world).whenComplete((regions, failure) -> Scheduler.runTask(plugin, () -> {
             if (failure != null) {
-                Throwable cause = failure;
-                while (cause.getCause() != null && (cause instanceof CompletionException
-                    || cause instanceof ExecutionException)) {
-                    cause = cause.getCause();
-                }
-                CommandMessageRouter.send(plugin, sender, messages.deletion.emptyRegionScanFailed.withPlaceholders(
-                    Components.placeholder("reason", cause.getMessage() == null ? cause.getClass().getSimpleName()
-                        : cause.getMessage())));
+                sendScanFailure(sender, failure);
                 return;
             }
             if (regions.isEmpty()) {
@@ -203,6 +209,78 @@ final class RegionPruneCommands {
                     formatBytes(bytes)), Components.placeholder("timeout", String.valueOf(timeout)),
                 Components.placeholder("world", worldName)));
         }));
+    }
+
+    void pruneEmptyAll(CommandContext<Commander> ctx, boolean confirmed) {
+        Commander sender = ctx.sender();
+        if (CommandMessageRouter.dispatchGlobal(plugin, () -> pruneEmptyAll(sender, confirmed))) {
+            return;
+        }
+        pruneEmptyAll(sender, confirmed);
+    }
+
+    private void pruneEmptyAll(Commander sender, boolean confirmed) {
+        String key = "prune-empty:" + ALL_WORLDS;
+        if (confirmed) {
+            var selection = confirmationManager.consumePayload(sender.commanderId(), key,
+                AllEmptyRegionSelection.class);
+            if (selection.isEmpty()) {
+                CommandMessageRouter.send(plugin, sender, messages.scan.confirmExpired.asComponent());
+                return;
+            }
+            selection.get().regionsByWorld().forEach((world, regions) -> deletionService.queueEmptyRegions(sender,
+                world, regions));
+            return;
+        }
+
+        List<World> worlds = Bukkit.getWorlds().stream().filter(world -> resetService.isWorldAllowed(world.getName()))
+            .toList();
+        CommandMessageRouter.send(plugin, sender, messages.deletion.emptyRegionScanStarted.withPlaceholders(
+            Components.placeholder("world", ALL_WORLDS)));
+        Map<String, CompletableFuture<List<EmptyRegionInfo>>> scans = new LinkedHashMap<>();
+        worlds.forEach(world -> scans.put(world.getName(), deletionService.scanEmptyRegions(world)));
+        CompletableFuture.allOf(scans.values().toArray(CompletableFuture[]::new))
+            .whenComplete((ignored, failure) -> Scheduler.runTask(plugin, () -> {
+                if (failure != null) {
+                    sendScanFailure(sender, failure);
+                    return;
+                }
+                Map<String, List<EmptyRegionInfo>> found = new LinkedHashMap<>();
+                scans.forEach((world, scan) -> {
+                    List<EmptyRegionInfo> regions = scan.join();
+                    if (!regions.isEmpty()) {
+                        found.put(world, regions);
+                    }
+                });
+                if (found.isEmpty()) {
+                    CommandMessageRouter.send(plugin, sender, messages.deletion.emptyRegionNone.withPlaceholders(
+                        Components.placeholder("world", ALL_WORLDS)));
+                    return;
+                }
+                int timeout = markRegistry.getConfig().safety.confirmTimeoutSeconds;
+                int count = found.values().stream().mapToInt(List::size).sum();
+                long bytes = found.values()
+                    .stream()
+                    .flatMap(List::stream)
+                    .mapToLong(EmptyRegionInfo::reclaimableBytes)
+                    .sum();
+                confirmationManager.request(sender.commanderId(), key, timeout, new AllEmptyRegionSelection(found));
+                CommandMessageRouter.send(plugin, sender, messages.deletion.emptyRegionConfirmRequired
+                    .withPlaceholders(Components.placeholder("count", String.valueOf(count)), Components.placeholder(
+                        "bytes", formatBytes(bytes)), Components.placeholder("timeout", String.valueOf(timeout)),
+                        Components.placeholder("world", ALL_WORLDS)));
+            }));
+    }
+
+    private void sendScanFailure(Commander sender, Throwable failure) {
+        Throwable cause = failure;
+        while (cause.getCause() != null && (cause instanceof CompletionException
+            || cause instanceof ExecutionException)) {
+            cause = cause.getCause();
+        }
+        CommandMessageRouter.send(plugin, sender, messages.deletion.emptyRegionScanFailed.withPlaceholders(
+            Components.placeholder("reason", cause.getMessage() == null ? cause.getClass().getSimpleName()
+                : cause.getMessage())));
     }
 
     private void queueRegionPrune(Commander sender, World world, AnvilRegionPos region, boolean confirmed,

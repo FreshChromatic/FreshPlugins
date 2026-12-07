@@ -9,6 +9,7 @@ import github.freshchromatic.chunkrevive.nms.ChunkArea;
 import github.freshchromatic.chunkrevive.nms.ChunkCoordinate;
 import github.freshchromatic.chunkrevive.nms.ChunkStorageGateway;
 import github.freshchromatic.chunkrevive.nms.EmptyRegionInfo;
+import github.freshchromatic.chunkrevive.nms.EmptyRegionScanner;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import org.bukkit.World;
@@ -26,16 +27,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.LinkedHashMap;
-import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class V26_2ChunkStorageGateway implements ChunkStorageGateway {
 
     private static final long    EMPTY_REGION_BYTES = 8192L;
-    private static final Pattern REGION_FILE_NAME   = Pattern.compile("r\\.(-?\\d+)\\.(-?\\d+)\\.mca");
 
     @Override
     public int generationPadding() {
@@ -100,19 +97,11 @@ public final class V26_2ChunkStorageGateway implements ChunkStorageGateway {
         Path worldFolder = world.getWorldFolder().toPath();
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return scanEmptyRegionFolders(worldFolder);
+                return EmptyRegionScanner.scan(worldFolder);
             } catch (IOException failure) {
                 throw new CompletionException(failure);
             }
         });
-    }
-
-    static List<EmptyRegionInfo> scanEmptyRegionFolders(Path worldFolder) throws IOException {
-        Map<Long, MutableEmptyRegion> regions = new TreeMap<>();
-        for (String directory : List.of("region", "poi", "entities")) {
-            scanEmptyRegionDirectory(worldFolder.resolve(directory), regions);
-        }
-        return regions.values().stream().map(region -> new EmptyRegionInfo(region.x, region.z, region.bytes)).toList();
     }
 
     @Override
@@ -123,55 +112,6 @@ public final class V26_2ChunkStorageGateway implements ChunkStorageGateway {
             operations.add(truncateStorageIfEmpty(level, type, regionX, regionZ, forceToDisk));
         }
         return sum(operations);
-    }
-
-    private static void scanEmptyRegionDirectory(Path directory, Map<Long, MutableEmptyRegion> regions)
-        throws IOException {
-        if (!Files.isDirectory(directory)) {
-            return;
-        }
-        try (var files = Files.newDirectoryStream(directory, "*.mca")) {
-            for (Path file : files) {
-                try {
-                    Matcher matcher = REGION_FILE_NAME.matcher(file.getFileName().toString());
-                    if (!matcher.matches()) {
-                        continue;
-                    }
-                    long size = Files.size(file);
-                    if (size <= EMPTY_REGION_BYTES || !hasEmptyLocationTable(file)) {
-                        continue;
-                    }
-                    int regionX = Integer.parseInt(matcher.group(1));
-                    int regionZ = Integer.parseInt(matcher.group(2));
-                    long key = ((long) regionX << 32) ^ (regionZ & 0xffffffffL);
-                    MutableEmptyRegion region = regions.computeIfAbsent(key, ignored -> new MutableEmptyRegion(regionX,
-                        regionZ));
-                    region.bytes += size - EMPTY_REGION_BYTES;
-                } catch (java.nio.file.NoSuchFileException ignored) {
-                    // A concurrently removed file no longer needs pruning.
-                } catch (NumberFormatException ignored) {
-                    // Ignore filenames whose coordinates do not fit Minecraft's integer range.
-                }
-            }
-        }
-    }
-
-    private static boolean hasEmptyLocationTable(Path file) throws IOException {
-        ByteBuffer locations = ByteBuffer.allocate(4096);
-        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
-            while (locations.hasRemaining()) {
-                int read = channel.read(locations);
-                if (read < 0) {
-                    return false;
-                }
-            }
-        }
-        for (byte value : locations.array()) {
-            if (value != 0) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private CompletableFuture<Long> truncateStorageIfEmpty(ChunkSystemServerLevel level,
@@ -312,17 +252,5 @@ public final class V26_2ChunkStorageGateway implements ChunkStorageGateway {
     private static CompletableFuture<Long> sum(List<CompletableFuture<Long>> futures) {
         return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).thenApply(
             ignored -> futures.stream().mapToLong(CompletableFuture::join).sum());
-    }
-
-    private static final class MutableEmptyRegion {
-
-        private final int x;
-        private final int z;
-        private long      bytes;
-
-        private MutableEmptyRegion(int x, int z) {
-            this.x = x;
-            this.z = z;
-        }
     }
 }

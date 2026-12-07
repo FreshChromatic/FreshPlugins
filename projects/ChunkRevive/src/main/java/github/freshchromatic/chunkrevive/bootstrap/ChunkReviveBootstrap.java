@@ -10,6 +10,7 @@ import github.freshchromatic.chunkrevive.presentation.command.ChunkReviveCommand
 import github.freshchromatic.chunkrevive.presentation.command.KeepCommands;
 import github.freshchromatic.chunkrevive.config.Messages;
 import github.freshchromatic.chunkrevive.config.PluginConfig;
+import github.freshchromatic.chunkrevive.infrastructure.persistence.CompactionService;
 import github.freshchromatic.chunkrevive.infrastructure.persistence.DatabaseFactory;
 import github.freshchromatic.chunkrevive.infrastructure.persistence.PersistenceRepository;
 import github.freshchromatic.chunkrevive.presentation.display.ChunkDisplayService;
@@ -133,6 +134,9 @@ final class ChunkReviveBootstrap {
 
         var deletionService = new DeletionService(plugin, markRegistry, repository, config, messages, integrationApi,
             chunkMutationCoordinator);
+        var compactionService = new CompactionService(repository,
+            () -> configManager.config().database.sqlite.autoCompactMinFreeMegabytes);
+        deletionService.onBulkDeletionFinished(compactionService::compactAfterBulkDeletion);
 
         var markService = new MarkService(markRegistry, worldAccessPolicy, protectedMarks);
         var structureService = new StructureService(markRegistry, structureRegistry, structureDetector,
@@ -155,7 +159,7 @@ final class ChunkReviveBootstrap {
 
         var chunkReviveCommand = new ChunkReviveCommand(plugin, markRegistry, messages, structureRegistry,
             worldAccessPolicy, diskChunkScanner, deletionService, markService, chunkScanService, resetService,
-            structureService, publicApi::deletionJobsCancelled);
+            structureService, compactionService, publicApi::deletionJobsCancelled);
         chunkReviveCommand.register();
 
         var structureProtectionTracker = new StructureProtectionTracker(plugin, config, messages, markRegistry,
